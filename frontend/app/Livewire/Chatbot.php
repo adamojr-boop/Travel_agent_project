@@ -19,6 +19,7 @@ class Chatbot extends Component
     public $conversationId;
     public $conversationTitle = '';
     public $isEditingTitle = false;
+    public bool $showPrivacyNotice = true;
 
     protected $rules = [
         'currentMessage' => 'required'

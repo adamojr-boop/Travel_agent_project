@@ -26,6 +26,16 @@
         </div>
     </div>
 
+    @if($showPrivacyNotice)
+    <div class="alert alert-warning small rounded-0 mb-0 py-2 d-flex justify-content-between align-items-start gap-2" role="note" aria-label="Avviso privacy per i test">
+        <div>
+            Le chat sono salvate nell'app. I messaggi e i dati usati dall'assistente possono essere inviati a OpenAI;
+            le ricerche di voli e hotel possono essere inviate a SerpApi. Usa i dati personali con cautela.
+        </div>
+        <button type="button" class="btn-close flex-shrink-0" wire:click="$set('showPrivacyNotice', false)" aria-label="Chiudi avviso privacy"></button>
+    </div>
+    @endif
+
     <div class="chat-box" style="border: 1px solid var(--lilac-ash);">
         @forelse ($chatMessages as $key => $chatMessage)
             @if($chatMessage['type'] == 'human')

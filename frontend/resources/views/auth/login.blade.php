@@ -2,6 +2,10 @@
     <h1 class="h3 mb-2">Accedi</h1>
     <p class="text-muted mb-4">Bentornato su Planner Helper.</p>
 
+    @if (session('status'))
+        <div class="alert alert-success" role="status">{{ session('status') }}</div>
+    @endif
+
     @if ($errors->any())
         <div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>
     @endif

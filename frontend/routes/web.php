@@ -11,6 +11,7 @@ use App\Http\Controllers\ChatController;
 use App\Http\Controllers\FornitoreController;
 use App\Livewire\Chatbot;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\AccountController;
 
 Route::middleware('guest')->group(function () {
     Route::get('/login', [AuthController::class, 'loginForm'])->name('login');
@@ -21,6 +22,8 @@ Route::middleware('guest')->group(function () {
 
 Route::middleware('auth')->group(function () {
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+Route::get('/account/elimina', [AccountController::class, 'show'])->name('account.delete');
+Route::delete('/account', [AccountController::class, 'destroy'])->middleware('throttle:5,1')->name('account.destroy');
 Route::get('/', fn () => redirect()->route('chat.index'));
 Route::get('/chat/{conversationId?}', Chatbot::class)->name('chat.index');
 

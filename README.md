@@ -19,6 +19,69 @@ LangChain e OpenAI.
 Il bot dispone di tre esempi strutturali condivisi, non
 visualizzati nell'elenco degli itinerari.
 
+## Scaletta di lavoro
+
+Questa lista distingue il lavoro già verificato da quello ancora da completare.
+L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
+
+### Fatto
+
+- [x] Aggiornare le dipendenze e verificare audit, test e build. Gli audit
+  fotografano le vulnerabilità note al momento del controllo e vanno ripetuti.
+- [x] Rendere conservative le migrazioni a rischio e verificare la migrazione
+  su una copia prima di applicarla al database originale.
+- [x] Aggiungere un avviso privacy richiudibile nella chat.
+- [x] Aggiungere la cancellazione dell'account e dei dati associati nell'app,
+  con conferma e test anche su MySQL isolato.
+- [x] Individuare i principali dati inviati a OpenAI e SerpApi e controllare
+  le impostazioni e le condizioni di conservazione disponibili.
+
+### Da fare
+
+1. **Privacy e dati**
+   - [ ] Definire chi saranno i tester, quali dati potranno usare e predisporre
+     un'informativa adeguata; verificare basi giuridiche e accordi necessari
+     con un professionista.
+   - [ ] Definire conservazione e cancellazione di chat, log, backup, copie di
+     prova e dati presso i servizi esterni; verificare provenienza e permessi
+     degli esempi utilizzati dall'AI.
+   - [ ] Gestire manualmente backup locali settimanali, conservando quelli
+     vecchi per 30 giorni come obiettivo, senza eliminare l'unico backup
+     verificato; valutare più avanti automazione e copie esterne.
+2. **Errori e limiti della chat**
+   - [ ] Gestire chiaramente errori e indisponibilità dei servizi, senza
+     mostrare dettagli interni agli utenti.
+   - [ ] Verificare input, limiti di messaggi e richieste, protezioni dagli abusi
+     e conferma prima del salvataggio delle bozze.
+3. **Costi e cronologia**
+   - [ ] Misurare e controllare consumi e costi dei servizi AI, anche per
+     utente, definendo limiti adeguati ai test.
+   - [ ] Gestire la crescita della cronologia e del contesto inviato al modello,
+     verificando impatto su qualità delle risposte, tempi e costi.
+4. **Liste e prestazioni**
+   - [ ] Aggiungere paginazione a itinerari e fornitori e verificare le
+     prestazioni con archivi più grandi.
+5. **Informazioni e affidabilità AI**
+   - [ ] Chiarire da dove provengono le informazioni e quanti esempi usa
+     l'assistente; verificare pertinenza, permessi e dati condivisi.
+   - [ ] Distinguere esempi, dati dell'archivio e risultati esterni; rendere
+     chiari fonte, aggiornamento e incertezza di prezzi e disponibilità.
+6. **Isolamento degli account**
+   - [ ] Verificare con test tra utenti separati l'accesso a chat, itinerari,
+     fornitori e API, comprese modifica e cancellazione.
+   - [ ] Decidere se e come consentire eventuali dati condivisi o collaborazione,
+     mantenendo espliciti i confini di accesso.
+7. **Produzione e gestione operativa**
+   - [ ] Prima di condividere un link per test privati, verificare accessi,
+     HTTPS, esposizione dei servizi, segreti e limiti d'uso.
+   - [ ] Rimandare la scelta di hosting a pagamento; prima del rilascio definire
+     deploy, monitoraggio, backup e ripristino.
+8. **Rifinitura e preparazione al mercato**
+   - [ ] Allineare il branding a Planner Helper e valutare la rimozione di codice
+     inutilizzato dopo averne verificato i riferimenti.
+   - [ ] Raccogliere feedback dai tester e verificare flussi, qualità dei
+     risultati, accessibilità, sicurezza e rischi residui prima del lancio.
+
 ## Organizzazione
 
 | Cartella | Contenuto |
@@ -29,10 +92,10 @@ visualizzati nell'elenco degli itinerari.
 
 ## Installazione locale
 
-Servono PHP 8.2 o superiore, Composer, Node.js/npm, Python 3.10 o superiore,
-Poetry e un database raggiungibile. Sono necessarie una chiave OpenAI e, per
-la ricerca di voli e hotel, una chiave SerpApi. L'uso di questi servizi può
-comportare costi.
+Servono PHP 8.3 o superiore, Composer, Node.js 20.19+ (serie 20) o 22.12+
+con npm, Python 3.10 o superiore, Poetry e un database raggiungibile. Sono
+necessarie una chiave OpenAI e, per la ricerca di voli e hotel, una chiave
+SerpApi. L'uso di questi servizi può comportare costi.
 
 I comandi seguenti sono per PowerShell, eseguiti nelle rispettive cartelle.
 Se esiste già un file `.env`, modificarlo senza sovrascriverlo.
@@ -66,12 +129,31 @@ In `frontend\.env` configurare il database con le proprie impostazioni `DB_*`,
 e un `REGISTRATION_INVITE_CODE` robusto, riservato e diverso dal token.
 Il modello usa MySQL: creare prima il database indicato nella configurazione.
 
+Su un'installazione con dati esistenti, fermare i servizi e le scritture, fare
+un backup completo e verificare il ripristino prima di migrare.
+
 ```powershell
 php artisan migrate
 ```
 
-Su un'installazione con dati esistenti, fare un backup prima di migrare. I
-seeder sono facoltativi e caricano dati tratti dagli esempi:
+Le vecchie voci degli itinerari vengono conservate e copiate come servizi
+«Da classificare» in un giorno provvisorio;
+la data di inizio viene usata se disponibile, altrimenti resta da definire.
+Verificare manualmente giorno, tipo e valuta. Il subtotale originale resta
+nella tabella `itinerario_voci` e non viene convertito.
+
+Se un itinerario ha già sia giorni sia vecchie voci, oppure una voce non può
+essere convertita in sicurezza, la conversione si interrompe senza modificare
+i dati della conversione: controllare il messaggio e risolvere il caso prima
+di ripetere `php artisan migrate`. Una migrazione distruttiva già eseguita in
+passato non può recuperare dati cancellati: occorre un backup precedente.
+Il rollback della conversione è bloccato perché potrebbe eliminare modifiche;
+anche il rollback della migrazione dei giorni è bloccato se perderebbe dati.
+Altri rollback possono comunque eliminare dati: non eseguirli senza backup e
+verifica preventiva. Non usare `migrate:fresh` o `migrate:reset` su database
+con dati da conservare.
+
+I seeder sono facoltativi e caricano dati tratti dagli esempi:
 
 ```powershell
 php artisan db:seed
@@ -115,6 +197,15 @@ eseguire `php artisan config:clear` da `frontend`.
 - Le richieste al bot e i dati utilizzati per rispondere possono essere inviati
   a servizi esterni; non inserire informazioni che non si è autorizzati a
   condividere.
+- Durante i test usare dati fittizi, senza dati sanitari, altri dati sensibili
+  o dati di pagamento. L'avviso in chat non blocca l'invio né sostituisce
+  un'informativa privacy o le necessarie verifiche prima di usare dati reali.
+- Dal menu utente è possibile eliminare l'account, confermando con la password:
+  l'operazione elimina chat, itinerari e fornitori associati nel database.
+  È bloccata se fornitori dell'utente sono collegati a itinerari di altri utenti.
+  Backup, log e dati eventualmente conservati dai servizi esterni richiedono
+  una gestione separata. Le sessioni su file possono restare fino alla scadenza,
+  ma non consentono l'accesso a un account eliminato.
 - La configurazione qui descritta è **per sviluppo locale**. Mantenere FastAPI
   e l'API interna su reti private; per accesso remoto servono HTTPS e
   protezione del traffico tra servizi. Disattivare `APP_DEBUG` in produzione e

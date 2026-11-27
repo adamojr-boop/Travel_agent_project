@@ -86,9 +86,8 @@ class AuthenticationTest extends TestCase
         $this->get('/itinerari/'.$trip->id.'/edit')->assertNotFound();
         $this->get('/itinerari/'.$trip->id.'/pdf')->assertNotFound();
         Livewire::test(FornitoriIndex::class)->assertDontSee('Hotel privato');
-        $this->assertDatabaseHas('fornitori', ['id' => $hotel->id]);
-        $this->expectException(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
         Livewire::test(FornitoriIndex::class)->call('eliminaFornitore', $hotel->id);
+        $this->assertDatabaseHas('fornitori', ['id' => $hotel->id]);
     }
 
     public function test_api_richiede_identita_firmata_e_isola_i_dati(): void

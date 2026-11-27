@@ -53,6 +53,7 @@
           <strong>{{ auth()->user()->name }}</strong>
         </a>
         <ul class="dropdown-menu text-small shadow">
+          <li><a href="{{ route('account.delete') }}" class="dropdown-item">Elimina account</a></li>
           <li><form method="POST" action="{{ route('logout') }}">@csrf<button type="submit" class="dropdown-item">Esci</button></form></li>
         </ul>
       </div>

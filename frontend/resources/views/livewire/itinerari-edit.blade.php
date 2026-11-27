@@ -53,7 +53,7 @@
         @foreach($giorni as $i => $g)
             <div class="p-3 rounded-3" wire:key="giorno-{{ $i }}" style="background-color: var(--lavender-veil); border: 1px solid var(--lilac-ash);">
                 <div class="d-flex justify-content-between align-items-center mb-3">
-                    <h5 class="mb-0 fw-bold">Giorno {{ $g['numero'] }}</h5>
+                    <h5 class="mb-0 fw-bold">{{ $g['data'] ?: 'Data da definire' }} (giorno {{ $g['numero'] }})</h5>
                     <button type="button" wire:click="rimuoviGiorno({{ $i }})" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> Rimuovi giorno</button>
                 </div>
                 <div class="row g-2 mb-3">

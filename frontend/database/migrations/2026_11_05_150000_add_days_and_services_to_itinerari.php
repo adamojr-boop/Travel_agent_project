@@ -53,16 +53,27 @@ return new class extends Migration
             $table->string('valuta', 3)->nullable();
             $table->timestamps();
         });
-
-        // Pulizia una tantum dei dati di prova: i dati reali arrivano dai seeder.
-        DB::table('itinerario_voci')->delete();
-        DB::table('itinerario_fornitore')->delete();
-        DB::table('itinerari')->delete();
-        DB::table('fornitori')->delete();
     }
 
     public function down(): void
     {
+        $itinerariConDati = DB::table('itinerari')->where(function ($query) {
+            $query->whereNotNull('codice')
+                ->orWhereNotNull('data_inizio')
+                ->orWhereNotNull('data_fine')
+                ->orWhereNotNull('notti')
+                ->orWhereNotNull('persone')
+                ->orWhere('valuta', '!=', 'USD')
+                ->orWhere('stato', '!=', 'bozza');
+        })->exists();
+
+        if (DB::table('itinerario_giorni')->exists()
+            || DB::table('itinerario_servizi')->exists()
+            || DB::table('fornitori')->whereNotNull('citta')->orWhereNotNull('descrizione')->exists()
+            || $itinerariConDati) {
+            throw new RuntimeException('Rollback bloccato: giorni, servizi o nuovi campi contengono dati. Ripristinare un backup dopo aver valutato la perdita dei dati.');
+        }
+
         Schema::dropIfExists('itinerario_servizi');
         Schema::dropIfExists('itinerario_giorni');
 

@@ -55,6 +55,36 @@ class ChatHistoryTest extends TestCase
         $this->get('/chat')->assertSee(route('chat.index', ['conversationId' => $conversation->id]));
     }
 
+    public function test_avviso_privacy_visibile_senza_bloccare_l_invio(): void
+    {
+        $this->actingAs(User::factory()->create());
+
+        Livewire::test(Chatbot::class)
+            ->assertSee('Le chat sono salvate')
+            ->assertSee('OpenAI')
+            ->assertSee('SerpApi')
+            ->assertSee('Usa i dati personali con cautela')
+            ->set('currentMessage', 'Viaggio di prova')
+            ->call('ask')
+            ->assertHasNoErrors();
+
+        $this->assertDatabaseHas('messages', ['role' => 'human', 'content' => 'Viaggio di prova']);
+    }
+
+    public function test_avviso_privacy_puo_essere_chiuso_fino_al_ricaricamento(): void
+    {
+        $this->actingAs(User::factory()->create());
+
+        Livewire::test(Chatbot::class)
+            ->assertSee('Chiudi avviso privacy')
+            ->set('showPrivacyNotice', false)
+            ->assertDontSee('Le chat sono salvate')
+            ->call('newConversation')
+            ->assertDontSee('Le chat sono salvate');
+
+        Livewire::test(Chatbot::class)->assertSee('Le chat sono salvate');
+    }
+
     public function test_la_cronologia_mantiene_pin_e_limite_delle_chat_recenti(): void
     {
         $user = User::factory()->create();

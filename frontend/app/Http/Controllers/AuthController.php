@@ -50,11 +50,11 @@ class AuthController extends Controller
         $user = DB::transaction(function () use ($data) {
             $owner = DB::table('initial_data_owner')->where('id', 1)->lockForUpdate()->first();
             $user = User::create(['name' => $data['name'], 'password' => $data['password']]);
-            if ($owner->user_id === null) {
+            if ($owner->user_id === null && ! $owner->claimed) {
                 foreach (['conversations', 'itinerari', 'fornitori'] as $table) {
                     DB::table($table)->whereNull('user_id')->update(['user_id' => $user->id]);
                 }
-                DB::table('initial_data_owner')->where('id', 1)->update(['user_id' => $user->id]);
+                DB::table('initial_data_owner')->where('id', 1)->update(['user_id' => $user->id, 'claimed' => true]);
             }
             return $user;
         });

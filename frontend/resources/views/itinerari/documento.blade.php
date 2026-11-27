@@ -56,8 +56,7 @@
     <h2 class="pb">Summary</h2>
     @foreach($itinerario->giorni as $giorno)
         <div style="margin-bottom: 10px;">
-            <span class="green">Day {{ $giorno->numero }}</span>
-            @if($giorno->data) <span class="muted">{{ $giorno->data->format('l') }} / {{ $giorno->data->format('M, j Y') }}</span>@endif
+            <span class="green">{{ $giorno->data ? $giorno->data->format('d/m/Y') : 'Data da definire' }} (giorno {{ $giorno->numero }})</span>
             @foreach($giorno->servizi as $s)
                 <div>
                     <span class="muted">{{ $s->tipo }} ·</span>
@@ -71,8 +70,7 @@
 
     @foreach($itinerario->giorni as $giorno)
         <div class="pb">
-            <h2>Day {{ $giorno->numero }}
-                @if($giorno->data)<span class="muted" style="font-size: 13px;">{{ $giorno->data->format('l') }} / {{ $giorno->data->format('M, j') }}</span>@endif
+            <h2>{{ $giorno->data ? $giorno->data->format('d/m/Y') : 'Data da definire' }} (giorno {{ $giorno->numero }})
                 @if($giorno->citta)<br><span class="green" style="font-size: 16px;">{{ $giorno->citta }} welcomes you</span>@endif
             </h2>
             @if($giorno->intro)<p class="muted">{{ $giorno->intro }}</p>@endif
@@ -115,7 +113,7 @@
                         <ul>@foreach($s->esclusioni as $e)<li>{{ $e }}</li>@endforeach</ul>
                     @endif
                     @if($s->prezzo_a_persona !== null)
-                        <p><strong>Cost</strong> {{ $sym($s->valuta) }}{{ number_format((float) $s->prezzo_a_persona, 0, '.', ',') }} per person</p>
+                        <p><strong>Cost</strong> @if($s->tipo === 'Da classificare' && !$s->valuta){{ number_format((float) $s->prezzo_a_persona, 2, '.', ',') }} (valuta da definire)@else{{ $sym($s->valuta) }}{{ number_format((float) $s->prezzo_a_persona, 0, '.', ',') }}@endif per person</p>
                     @endif
                 </div>
             @endforeach

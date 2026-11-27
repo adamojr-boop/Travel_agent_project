@@ -36,7 +36,8 @@ tests/Feature/         Test applicativi
 
 ## Installazione e dati iniziali
 
-Servono PHP 8.2+, Composer, Node.js/npm e un database. Da `frontend`:
+Servono PHP 8.3+, Composer, Node.js 20.19+ (serie 20) o 22.12+ con npm e un
+database. Da `frontend`:
 
 ```powershell
 composer install
@@ -49,6 +50,9 @@ Se `.env` esiste già, non sovrascriverlo. Configurare il database, `FASTAPI_URL
 `REGISTRATION_INVITE_CODE` e `INTERNAL_API_TOKEN` come indicato nel
 [README generale](../README.md). Il token interno deve essere identico nel
 backend; il codice d'invito deve essere diverso.
+
+Prima di aggiornare un database esistente, consultare le indicazioni su backup,
+conversione delle vecchie voci e rollback nel [README generale](../README.md).
 
 ```powershell
 php artisan migrate

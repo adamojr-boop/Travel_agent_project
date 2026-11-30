@@ -53,12 +53,11 @@ def hotels_finder(params: HotelsInput):
         "hotel_class": params.hotel_class,
         "num": 5
     }
-    try:
-        search = GoogleSearch(search_params)
-        results = search.get_dict().get("properties", [])
-    except Exception as e:
-        print("Error:", e)
-        results = str(e)
+    search = GoogleSearch(search_params)
+    response = search.get_dict()
+    if "error" in response:
+        raise RuntimeError("Ricerca hotel non riuscita.")
+    results = response.get("properties", [])
         
     # Tracing
     print("*" * 80)

@@ -354,6 +354,10 @@ body {
     opacity: 0.8;
 }
 
+.chat-input input[aria-invalid="true"] {
+    border-color: #b02a37;
+}
+
 .chat-input button {
     padding: 0px;
     width: 40px;

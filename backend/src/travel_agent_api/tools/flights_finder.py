@@ -32,8 +32,7 @@ def flights_finder(params: FlightsInput):
     Returns:
         dict: A dictionary containing the flights info. If the API call fails, it returns the error message as a string.
     """
-    try:
-        search_params = {
+    search_params = {
             "api_key": os.getenv("SERPAPI_API_KEY"),
             "engine": "google_flights",
             "hl": "it",
@@ -46,14 +45,9 @@ def flights_finder(params: FlightsInput):
             "return_date": params.return_date,
             "adults": params.adults,
             "children": params.children
-        }
-        search = GoogleSearch(search_params)
-        
-        # Tracing
-        print("*" * 80)
-        print("flights_finder")
-        print("*" * 80)
-        
-        return search.get_dict()
-    except Exception as e:
-        return str(e)
+    }
+    search = GoogleSearch(search_params)
+    results = search.get_dict()
+    if "error" in results:
+        raise RuntimeError("Ricerca voli non riuscita.")
+    return results

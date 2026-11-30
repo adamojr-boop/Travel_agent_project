@@ -12,12 +12,35 @@ L'agente usa il modello `gpt-4o` e può:
 - consultare fornitori e itinerari dell'utente attraverso l'API interna Laravel;
 - proporre itinerari e salvarli come bozze dopo conferma dell'utente;
 - consultare tre esempi strutturali condivisi di viaggi e matrimoni;
-- utilizzare strumenti per ricerche di voli e hotel tramite SerpApi e per
-  informazioni storiche e pianificazione.
+- utilizzare strumenti per ricerche di voli, hotel, luoghi e percorsi tramite
+  SerpApi e per informazioni storiche e pianificazione.
 
-La selezione degli strumenti dipende dall'utente. Verificare sempre risultati,
-prezzi e disponibilità. Il prompt contiene anche un esempio concreto:
+La selezione degli strumenti dipende dalla richiesta e dall'agente. Per luoghi,
+ristoranti e attrazioni l'agente può usare Google Maps tramite SerpApi anche
+propositivamente durante la pianificazione. Le ricerche consumano la quota
+SerpApi quando applicabile e i termini cercati vengono condivisi con il
+servizio; il prompt richiede di non includere dati personali non necessari.
+I risultati possono essere incompleti o non vicini alla zona richiesta.
+Verificare sempre risultati, orari, prezzi e disponibilità. Le indicazioni sulle
+fonti nel prompt non garantiscono che l'AI le riporti sempre correttamente.
+Il prompt contiene anche un esempio concreto:
 controllarne il contenuto prima di pubblicare o usare il progetto.
+
+Per i percorsi l'agente dovrebbe chiedere il mezzo se non è già stato indicato.
+Il tool richiede da 2 a 12 tappe per chiamata e interroga SerpApi per ogni
+tratto: i gruppi più lunghi richiedono più chiamate, ripetendo la tappa di
+confine. Le ricerche possono consumare crediti anche quando il calcolo
+successivo di un altro tratto fallisce. Tempi e indicazioni sono stime della
+ricerca, non includono visite o attese e non garantiscono la fattibilità
+dell'itinerario o gli orari dei mezzi per una data futura. I link Maps sono
+divisi quando necessario; per i mezzi pubblici è fornito un link per tratto.
+Le tappe vengono inviate a SerpApi. Quando viene usato il tool, l'app mostra
+una scheda sintetica con tappe, distanze, tempi e link, anziché il testo libero
+dell'AI; le indicazioni strada per strada restano consultabili su Maps. Le
+tappe e i link presentati derivano dagli stessi dati. È comunque necessario
+controllare che l'AI abbia fornito allo strumento le tappe richieste: la scheda
+non verifica le scelte dell'utente né garantisce che i luoghi siano risolti
+correttamente dal servizio esterno.
 
 ## Installazione
 
@@ -34,7 +57,7 @@ Se `.env` esiste già, non sovrascriverlo. Configurare:
 | Variabile | Scopo |
 |---|---|
 | `OPENAI_API_KEY` | Accesso al modello OpenAI |
-| `SERPAPI_API_KEY` | Ricerche di voli e hotel |
+| `SERPAPI_API_KEY` | Ricerche di voli, hotel, luoghi e percorsi |
 | `INTERNAL_API_TOKEN` | Segreto condiviso con Laravel, identico su entrambi i servizi |
 | `LARAVEL_API_URL` | URL dell'API interna, localmente `http://127.0.0.1:8002/api/internal` |
 
@@ -60,16 +83,17 @@ non è sufficiente inviare soltanto il corpo della richiesta tramite `/docs`.
 
 ## Integrazione
 
-- `POST /chat/travel-agent/stream`: risposta testuale in streaming, usata
-  dall'interfaccia.
+- `POST /chat/travel-agent/stream`: eventi JSON delimitati da newline (`chunk`,
+  `replace`, `done` o `error`), usati dall'interfaccia per la risposta in streaming.
+  `replace` sostituisce il testo precedente, per esempio con la scheda percorso.
 - `POST /chat/travel-agent`: restituisce i messaggi con la risposta aggiunta.
 - Le chiamate dal bot all'API interna Laravel includono un token condiviso e
   l'identità firmata dell'utente; il gestionale limita i dati a quell'utente.
 
-In caso di errore durante la generazione, il backend può restituire un
-messaggio di errore nel contenuto della risposta. I servizi interni non devono
-essere esposti pubblicamente; la configurazione di sviluppo non è una guida
-completa al deployment.
+In caso di errore durante la generazione, l'interfaccia mostra un avviso
+generico e non salva la risposta incompleta. Il messaggio dell'utente resta
+salvato. I servizi interni non devono essere esposti pubblicamente; la
+configurazione di sviluppo non è una guida completa al deployment.
 
 ## Struttura e test
 

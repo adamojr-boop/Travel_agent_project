@@ -97,5 +97,6 @@
                 </div>
             @endforelse
         </div>
+        <x-pagination :paginator="$itinerari" />
     </div>
 </div>

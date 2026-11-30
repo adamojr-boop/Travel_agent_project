@@ -27,7 +27,7 @@ class EsempiCondivisiTest(unittest.TestCase):
              patch("travel_agent_api.services.agent_service.create_react_agent"):
             agent = Agent("identity")
         names = {tool.name for tool in agent.tools}
-        self.assertTrue({"cerca_esempi_condivisi", "cerca_itinerari", "cerca_fornitori", "salva_bozza_itinerario"} <= names)
+        self.assertTrue({"cerca_esempi_condivisi", "cerca_itinerari", "cerca_fornitori", "salva_bozza_itinerario", "cerca_luoghi", "calcola_percorso"} <= names)
         agent.current_datetime = datetime(2026, 1, 1)
         history = agent._build_history([{"role": "user", "content": "Ciao"}])
         self.assertIn(ITINERARY_EXAMPLE, history[0]["content"])

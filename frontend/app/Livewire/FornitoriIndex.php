@@ -80,6 +80,7 @@ class FornitoriIndex extends Component
         ]);
 
         $this->annullaInserimento();
+        session()->flash('message', 'Fornitore aggiunto. Se non lo vedi, controlla i filtri e le altre pagine.');
     }
 
     public function eliminaFornitore($id)
@@ -87,6 +88,7 @@ class FornitoriIndex extends Component
         $fornitore = Fornitore::where('user_id', auth()->id())->findOrFail($id);
         $fornitore->itinerari()->detach();
         $fornitore->delete();
+        $this->resetPage();
     }
 
     public function render()
@@ -106,7 +108,8 @@ class FornitoriIndex extends Component
                 $query->where('regione_id', $this->regioneFilter);
             })
             ->orderBy('nome', 'asc')
-            ->get();
+            ->orderBy('id')
+            ->paginate(12);
 
         return view('livewire.fornitori-index', [
             'fornitori' => $fornitori,

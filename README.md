@@ -13,6 +13,14 @@ LangChain e OpenAI.
 - Gestire fornitori e filtrarli per nome, ambito e regione.
 - Chiedere al bot di cercare fornitori e itinerari del proprio archivio e di
   preparare una bozza di itinerario. Il salvataggio è previsto dopo conferma.
+- Cercare luoghi, ristoranti e attrazioni tramite Google Maps e SerpApi, anche
+  su iniziativa dell'assistente durante la pianificazione. Le ricerche possono
+  consumare crediti e i risultati richiedono verifica.
+- Calcolare tragitti tra tappe tramite SerpApi e creare link Google Maps; se
+  il mezzo non è indicato, l'assistente dovrebbe chiederlo prima del calcolo.
+  Quando viene calcolato un percorso, una scheda mostra le tappe, i tempi e i
+  link prodotti dallo strumento. Verificare che le tappe corrispondano alla
+  richiesta: tempi e distanze non verificano la fattibilità della giornata.
 - Registrarsi con un codice d'invito: chat, itinerari e fornitori sono associati
   al singolo utente.
 
@@ -40,17 +48,29 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
 
 1. **Privacy e dati**
    - [ ] Definire chi saranno i tester, quali dati potranno usare e predisporre
-     un'informativa adeguata; verificare basi giuridiche e accordi necessari
-     con un professionista.
+     un'informativa adeguata.
+   - [ ] Progettare la gestione futura di importi, budget e stato dei pagamenti
+     senza dati di carta, e di indicazioni generiche sulle esigenze senza diagnosi
+     o dettagli medici. Anche indicazioni generiche possono rivelare dati
+     sanitari: verificare protezioni e limiti prima di usare dati reali.
    - [ ] Definire conservazione e cancellazione di chat, log, backup, copie di
      prova e dati presso i servizi esterni; verificare provenienza e permessi
      degli esempi utilizzati dall'AI.
+   - [x] Configurare la rotazione dei nuovi log Laravel: fino a 14 file
+     giornalieri. I file possono restare più di 14 giorni se non avviene una
+     nuova rotazione; il vecchio `laravel.log` richiede gestione separata.
    - [ ] Gestire manualmente backup locali settimanali, conservando quelli
      vecchi per 30 giorni come obiettivo, senza eliminare l'unico backup
      verificato; valutare più avanti automazione e copie esterne.
 2. **Errori e limiti della chat**
+   - [x] Segnalare gli errori di generazione senza mostrare dettagli interni o
+     salvare risposte interrotte; mantenere il messaggio dell'utente.
+   - [x] Limitare a 10 richieste di risposta per account al minuto, con avviso
+     e tempo di attesa. Il limite richiede una cache condivisa tra i server.
+   - [x] Limitare i nuovi messaggi a 4.000 caratteri, senza modificare la
+     cronologia esistente.
    - [ ] Gestire chiaramente errori e indisponibilità dei servizi, senza
-     mostrare dettagli interni agli utenti.
+     mostrare dettagli interni agli utenti; verificare i casi rimanenti.
    - [ ] Verificare input, limiti di messaggi e richieste, protezioni dagli abusi
      e conferma prima del salvataggio delle bozze.
 3. **Costi e cronologia**
@@ -58,10 +78,17 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
      utente, definendo limiti adeguati ai test.
    - [ ] Gestire la crescita della cronologia e del contesto inviato al modello,
      verificando impatto su qualità delle risposte, tempi e costi.
+   - [ ] Ripetere i test dei riassunti con conversazioni lunghe e dati fittizi,
+     verificando date, budget, scelte confermate e omissioni; misurare qualità
+     e costi prima di valutare l'attivazione automatica.
 4. **Liste e prestazioni**
-   - [ ] Aggiungere paginazione a itinerari e fornitori e verificare le
-     prestazioni con archivi più grandi.
+   - [x] Aggiungere paginazione a itinerari e fornitori (12 elementi per pagina).
+   - [ ] Verificare le prestazioni con archivi più grandi.
 5. **Informazioni e affidabilità AI**
+   - [ ] Provare nella chat la ricerca di luoghi tramite SerpApi, anche durante
+     la pianificazione, e verificare fonti, pertinenza e consumo dei crediti.
+   - [ ] Provare nella chat i percorsi tra tappe, la scelta del mezzo e i link
+     Maps, verificando consumi, coerenza e gestione dei tratti non disponibili.
    - [ ] Chiarire da dove provengono le informazioni e quanti esempi usa
      l'assistente; verificare pertinenza, permessi e dati condivisi.
    - [ ] Distinguere esempi, dati dell'archivio e risultati esterni; rendere

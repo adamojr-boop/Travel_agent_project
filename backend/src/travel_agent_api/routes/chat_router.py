@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends
+import json
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel  
 from travel_agent_api.services.agent_service import Agent  
@@ -6,6 +9,7 @@ from travel_agent_api.agent_identity import verify_identity
 
 # Creazione di un nuovo router FastAPI
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # Definizione del modello di dati per la richiesta di chat
 class ChatComplentionRequest(BaseModel):
@@ -26,16 +30,19 @@ class ChatComplentionRequest(BaseModel):
 
 @router.post("/travel-agent/stream")
 def chat_completion_stream(request: ChatComplentionRequest, identity: str = Depends(verify_identity)):
-    """Restituisce la risposta dell'agente in streaming (testo semplice)."""
+    """Restituisce eventi JSON delimitati da newline durante la generazione."""
     def generate():
         try:
-            yield from Agent(identity).stream(messages=request.messages)
-        except Exception as e:
-            yield f"⚠️ Si è verificato un errore nel backend dell'agente: {e}"
+            for event in Agent(identity).stream(messages=request.messages):
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+            yield json.dumps({"type": "done"}) + "\n"
+        except Exception as exc:
+            logger.error("Generazione della risposta in streaming non riuscita (%s).", type(exc).__name__)
+            yield json.dumps({"type": "error"}) + "\n"
 
     return StreamingResponse(
         generate(),
-        media_type="text/plain; charset=utf-8",
+        media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
@@ -80,12 +87,6 @@ def chat_completion(request: ChatComplentionRequest, identity: str = Depends(ver
 
         return updated_messages
 
-    except Exception as e:
-        # Se c'è un errore (es. OutputParserException di LangChain), 
-        # restituiamo comunque un messaggio di errore leggibile nella chat anziché far crashare tutto
-        error_messages = list(request.messages)
-        error_messages.append({
-            "type": "ai",
-            "content": f"⚠️ Si è verificato un errore nel backend dell'agente: {str(e)}"
-        })
-        return error_messages
+    except Exception as exc:
+        logger.error("Generazione della risposta non riuscita (%s).", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Generazione della risposta non riuscita.") from None

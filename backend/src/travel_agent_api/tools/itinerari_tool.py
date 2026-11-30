@@ -42,12 +42,11 @@ def cerca_itinerari(
     params = {k: v for k, v in dict(regione=regione, fornitore=fornitore, citta=citta, tipo=tipo, durata_min=durata_min).items() if v}
     try:
         r = httpx.get(f"{_base_url()}/itinerari", headers=_headers(), params=params, timeout=10.0)
-        if r.status_code != 200:
-            return f"Errore dal server Laravel: {r.status_code} - {r.text[:200]}"
+        r.raise_for_status()
         data = r.json()
         return str(data) if data else "Nessun itinerario trovato con questi criteri."
-    except Exception as e:
-        return f"Errore di connessione all'API interna: {e}"
+    except httpx.HTTPError:
+        raise RuntimeError("Ricerca itinerari non riuscita.") from None
 
 
 class LeggiItinerarioInput(BaseModel):
@@ -60,11 +59,10 @@ def leggi_itinerario(id: int) -> str:
     Usalo come modello di struttura e di stile quando devi creare un nuovo itinerario."""
     try:
         r = httpx.get(f"{_base_url()}/itinerari/{id}", headers=_headers(), timeout=10.0)
-        if r.status_code != 200:
-            return f"Errore dal server Laravel: {r.status_code} - {r.text[:200]}"
+        r.raise_for_status()
         return str(r.json())
-    except Exception as e:
-        return f"Errore di connessione all'API interna: {e}"
+    except httpx.HTTPError:
+        raise RuntimeError("Lettura itinerario non riuscita.") from None
 
 
 class Servizio(BaseModel):
@@ -128,9 +126,9 @@ def salva_bozza_itinerario(
         if r.status_code == 201:
             d = r.json()
             return f"Bozza salvata (id {d['id']}, stato {d['stato']}): '{d['titolo']}'. L'utente la trova nella sezione Itinerari."
-        return f"Salvataggio non riuscito: {r.status_code} - {r.text[:400]}"
-    except Exception as e:
-        return f"Errore di connessione all'API interna: {e}"
+        raise RuntimeError("Salvataggio bozza non riuscito.")
+    except httpx.HTTPError:
+        raise RuntimeError("Salvataggio bozza non riuscito.") from None
 
 
 def _senza_none(v):

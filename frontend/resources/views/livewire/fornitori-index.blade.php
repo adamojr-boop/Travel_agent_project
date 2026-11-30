@@ -65,6 +65,9 @@
     <!-- 3. Griglia dei Fornitori -->
     <div class="card ragsy-card p-4" style="background-color: var(--lavender-veil); border: 1px solid var(--lilac-ash);">
         <h5 class="fw-bold mb-3" style="color: var(--text-dark);">Elenco Fornitori</h5>
+        @if (session()->has('message'))
+            <div class="alert alert-success" role="status">{{ session('message') }}</div>
+        @endif
         
         <div class="row row-cols-1 row-cols-md-3 g-4">
             @forelse($fornitori as $fornitore)
@@ -98,6 +101,7 @@
                 </div>
             @endforelse
         </div>
+        <x-pagination :paginator="$fornitori" />
     </div>
 
 </div>

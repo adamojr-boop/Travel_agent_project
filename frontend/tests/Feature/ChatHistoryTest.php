@@ -5,14 +5,208 @@ namespace Tests\Feature;
 use App\Livewire\Chatbot;
 use App\Livewire\ChatHistory;
 use App\Models\Conversation;
+use App\Models\Message;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Livewire\Livewire;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Tests\TestCase;
 
 class ChatHistoryTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_avviso_limite_sostituisce_il_suggerimento_e_scompare_quando_corretto(): void
+    {
+        $this->actingAs(User::factory()->create());
+
+        Livewire::test(Chatbot::class)
+            ->assertSee('Massimo 4.000 caratteri per messaggio.')
+            ->set('currentMessage', str_repeat('é', 4001))
+            ->assertSee('Il messaggio non può superare i 4.000 caratteri.')
+            ->assertDontSee('Massimo 4.000 caratteri per messaggio.')
+            ->assertSee('aria-invalid="true"', false)
+            ->set('currentMessage', str_repeat('é', 4000))
+            ->assertDontSee('Il messaggio non può superare i 4.000 caratteri.')
+            ->assertSee('Massimo 4.000 caratteri per messaggio.')
+            ->assertSee('aria-invalid="false"', false);
+    }
+
+    public function test_messaggi_oltre_il_limite_non_vengono_salvati_o_inviati(): void
+    {
+        $this->actingAs(User::factory()->create());
+        Http::fake();
+        $message = str_repeat('é', 4001);
+
+        Livewire::test(Chatbot::class)
+            ->set('currentMessage', $message)
+            ->call('ask')
+            ->assertHasErrors(['currentMessage' => 'max'])
+            ->assertSee('Il messaggio non può superare i 4.000 caratteri.')
+            ->assertSet('currentMessage', $message);
+
+        $this->assertDatabaseCount('messages', 0);
+        Http::assertNothingSent();
+    }
+
+    public function test_messaggio_al_limite_e_cronologia_precedente_rimangono_utilizzabili(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat precedente', 'user_id' => $user->id]);
+        $oldMessage = str_repeat('a', 4001);
+        Message::create(['conversation_id' => $conversation->id, 'role' => 'human', 'content' => $oldMessage]);
+        $message = str_repeat('é', 4000);
+        Http::fake(['*' => Http::response("{\"type\":\"done\"}\n")]);
+
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', $message)
+            ->call('ask')
+            ->assertHasNoErrors()
+            ->call('generateResponse')
+            ->assertSet('responseError', '');
+
+        $this->assertDatabaseHas('messages', ['role' => 'human', 'content' => $message]);
+        $this->assertDatabaseHas('messages', ['role' => 'human', 'content' => $oldMessage]);
+        Http::assertSent(fn ($request) => $request['messages'][0]['content'] === $oldMessage
+            && $request['messages'][1]['content'] === $message);
+    }
+
+    public function test_la_cronologia_non_puo_essere_manomessa_dal_client(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $this->expectException(CannotUpdateLockedPropertyException::class);
+
+        Livewire::test(Chatbot::class)->set('chatMessages', [
+            ['type' => 'human', 'content' => str_repeat('a', 4001)],
+        ]);
+    }
+
+    public function test_un_messaggio_in_cronologia_non_puo_essere_manomesso_dal_client(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $chat = Livewire::test(Chatbot::class)->set('currentMessage', 'Salve')->call('ask');
+        $this->expectException(CannotUpdateLockedPropertyException::class);
+
+        $chat->set('chatMessages.0.content', str_repeat('a', 4001));
+    }
+
+    public function test_limite_chat_per_utente_blocca_la_richiesta_e_scade_dopo_un_minuto(): void
+    {
+        $this->freezeTime();
+        $first = User::factory()->create();
+        $second = User::factory()->create();
+        $this->actingAs($first);
+        Http::fake(fn () => Http::response("{\"type\":\"chunk\",\"content\":\"OK\"}\n{\"type\":\"done\"}\n"));
+
+        $chat = Livewire::test(Chatbot::class);
+        for ($i = 1; $i <= 10; $i++) {
+            $chat->set('currentMessage', "Messaggio {$i}")->call('ask')->call('generateResponse')
+                ->assertSet('responseError', '');
+        }
+        Http::assertSentCount(10);
+
+        $this->travel(30)->seconds();
+        $chat->set('currentMessage', 'Messaggio in attesa')
+            ->call('ask')
+            ->assertSet('currentMessage', 'Messaggio in attesa')
+            ->assertSee('Riprova tra 30 secondi');
+        $this->assertDatabaseMissing('messages', ['role' => 'human', 'content' => 'Messaggio in attesa']);
+
+        $chat->call('generateResponse')->assertSee('Riprova tra 30 secondi');
+        Http::assertSentCount(10);
+
+        $this->actingAs($second);
+        Livewire::test(Chatbot::class)->set('currentMessage', 'Altro account')
+            ->call('ask')->call('generateResponse')->assertSet('responseError', '');
+        Http::assertSentCount(11);
+
+        $this->actingAs($first);
+        $this->travel(30)->seconds();
+        $chat->call('ask')->call('generateResponse')->assertSet('responseError', '');
+        Http::assertSentCount(12);
+        $this->assertSame(1, Message::where('role', 'human')->where('content', 'Messaggio in attesa')->count());
+    }
+
+    public function test_risposta_streaming_completa_viene_salvata(): void
+    {
+        $this->actingAs(User::factory()->create());
+        Http::fake(['*' => Http::response(
+            "{\"type\":\"chunk\",\"content\":\"Ciao \"}\n{\"type\":\"chunk\",\"content\":\"viaggiatore\"}\n{\"type\":\"done\"}\n"
+        )]);
+
+        Livewire::test(Chatbot::class)
+            ->set('currentMessage', 'Salve')
+            ->call('ask')
+            ->call('generateResponse')
+            ->assertSee('Ciao viaggiatore')
+            ->assertSet('responseError', '');
+
+        $this->assertDatabaseHas('messages', ['role' => 'ai', 'content' => 'Ciao viaggiatore']);
+    }
+
+    public function test_la_scheda_sostituisce_il_testo_precedente_nella_risposta_salvata(): void
+    {
+        $this->actingAs(User::factory()->create());
+        Http::fake(['*' => Http::response(
+            "{\"type\":\"chunk\",\"content\":\"Percorso errato\"}\n"
+            ."{\"type\":\"replace\",\"content\":\"Tappe verificate: Da Clara\"}\n"
+            ."{\"type\":\"done\"}\n"
+        )]);
+
+        Livewire::test(Chatbot::class)
+            ->set('currentMessage', 'Percorso')
+            ->call('ask')
+            ->call('generateResponse')
+            ->assertSee('Tappe verificate: Da Clara')
+            ->assertDontSee('Percorso errato')
+            ->assertSet('responseError', '');
+
+        $this->assertDatabaseHas('messages', ['role' => 'ai', 'content' => 'Tappe verificate: Da Clara']);
+        $this->assertDatabaseMissing('messages', ['role' => 'ai', 'content' => 'Percorso errato']);
+    }
+
+    public function test_errori_chat_non_salvano_risposte_incomplete_o_dettagli(): void
+    {
+        $this->actingAs(User::factory()->create());
+        Log::spy();
+
+        $responses = [
+            "{\"type\":\"chunk\",\"content\":\"Parziale\"}\n{\"type\":\"error\",\"detail\":\"segreto\"}\n",
+            "{\"type\":\"replace\",\"content\":\"Scheda incompleta\"}\n{\"type\":\"error\"}\n",
+            "{\"type\":\"chunk\",\"content\":\"Parziale\"}\n",
+            "non-json segreto\n",
+            ['segreto', 500],
+            new ConnectionException('segreto'),
+        ];
+        Http::fake(function () use (&$responses) {
+            $response = array_shift($responses);
+            if ($response instanceof ConnectionException) {
+                throw $response;
+            }
+            if (is_array($response)) {
+                return Http::response($response[0], $response[1]);
+            }
+            return Http::response($response);
+        });
+
+        for ($i = 0; $i < 6; $i++) {
+            Livewire::test(Chatbot::class)
+                ->set('currentMessage', 'Salve')
+                ->call('ask')
+                ->call('generateResponse')
+                ->assertSee('Non è stato possibile generare la risposta')
+                ->assertDontSee('segreto');
+        }
+
+        $this->assertSame([], $responses);
+        $this->assertDatabaseHas('messages', ['role' => 'human', 'content' => 'Salve']);
+        $this->assertDatabaseMissing('messages', ['role' => 'ai']);
+        Log::shouldHaveReceived('warning')->with('Generazione della risposta chat non riuscita.')->times(6);
+    }
 
     public function test_la_cronologia_si_aggiorna_dopo_la_creazione_e_la_modifica_del_titolo(): void
     {

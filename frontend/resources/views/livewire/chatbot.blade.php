@@ -30,10 +30,14 @@
     <div class="alert alert-warning small rounded-0 mb-0 py-2 d-flex justify-content-between align-items-start gap-2" role="note" aria-label="Avviso privacy per i test">
         <div>
             Le chat sono salvate nell'app. I messaggi e i dati usati dall'assistente possono essere inviati a OpenAI;
-            le ricerche di voli e hotel possono essere inviate a SerpApi. Usa i dati personali con cautela.
+            le ricerche di voli, hotel, luoghi e percorsi possono essere inviate a SerpApi. Usa i dati personali con cautela.
         </div>
         <button type="button" class="btn-close flex-shrink-0" wire:click="$set('showPrivacyNotice', false)" aria-label="Chiudi avviso privacy"></button>
     </div>
+    @endif
+
+    @if($responseError)
+    <div class="alert alert-danger small mb-0" role="alert">{{ $responseError }}</div>
     @endif
 
     <div class="chat-box" style="border: 1px solid var(--lilac-ash);">
@@ -83,8 +87,12 @@
     <form id="submitForm" wire:submit.prevent="ask" class="chat-input py-3 align-items-center rounded-bottom-3" style="border: 1px solid var(--lilac-ash);">
         <div class="flex-grow-1">
             <div id="inputWrapper" class="w-100">
-                <input class="messageInput" placeholder="Send a message to start the conversation..." wire:model.live="currentMessage" type="text">
-                @error('currentMessage') <span class="error">{{ $message }}</span> @enderror
+                <input class="messageInput" placeholder="Send a message to start the conversation..." wire:model.live="currentMessage" type="text" aria-describedby="chat-message-feedback" aria-invalid="{{ $errors->has('currentMessage') ? 'true' : 'false' }}">
+                @error('currentMessage')
+                    <small id="chat-message-feedback" class="d-block text-danger fw-semibold" role="alert">{{ $message }}</small>
+                @else
+                    <small id="chat-message-feedback" class="d-block text-muted">Massimo 4.000 caratteri per messaggio.</small>
+                @enderror
             </div>
         </div>
         

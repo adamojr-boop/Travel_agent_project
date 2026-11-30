@@ -134,4 +134,75 @@ class FornitoriIndexTest extends TestCase
         $this->assertSame(1, substr_count($html, 'fornitore-ambito-tours'));
         $this->assertSame(1, substr_count($html, 'fornitore-ambito-altro'));
     }
+
+    public function test_paginazione_filtri_e_cancellazione_rispettano_l_utente(): void
+    {
+        $regione = Regione::create(['nome' => 'Lazio']);
+        for ($i = 1; $i <= 13; $i++) {
+            $fornitore = Fornitore::create([
+                'nome' => sprintf('Fornitore %02d', $i),
+                'ambito' => $i === 13 ? 'Mezzi' : 'Alloggi',
+                'regione_id' => $i === 13 ? $regione->id : null,
+                'user_id' => $this->user->id,
+            ]);
+        }
+        Fornitore::create([
+            'nome' => 'Fornitore 00 privato',
+            'ambito' => 'Alloggi',
+            'user_id' => User::factory()->create()->id,
+        ]);
+
+        Livewire::test(FornitoriIndex::class)
+            ->assertSee('Pagina 1 di 2')
+            ->assertSee('Fornitore 01')
+            ->assertSee('Fornitore 12')
+            ->assertDontSee('Fornitore 13')
+            ->assertDontSee('Fornitore 00 privato')
+            ->call('nextPage')
+            ->assertSee('Pagina 2 di 2')
+            ->assertSee('Fornitore 13')
+            ->assertDontSee('Fornitore 01')
+            ->set('search', 'Fornitore 13')
+            ->assertSet('paginators.page', 1)
+            ->assertSee('Fornitore 13')
+            ->set('search', '')
+            ->call('nextPage')
+            ->set('ambitoFilter', 'Mezzi')
+            ->assertSet('paginators.page', 1)
+            ->assertSee('Fornitore 13')
+            ->set('ambitoFilter', '')
+            ->call('nextPage')
+            ->set('regioneFilter', (string) $regione->id)
+            ->assertSet('paginators.page', 1)
+            ->assertSee('Fornitore 13')
+            ->set('regioneFilter', '')
+            ->call('nextPage')
+            ->call('eliminaFornitore', $fornitore->id)
+            ->assertSet('paginators.page', 1)
+            ->assertSee('Fornitore 01')
+            ->assertDontSee('Nessun fornitore trovato');
+
+        $this->assertDatabaseMissing('fornitori', ['id' => $fornitore->id]);
+    }
+
+    public function test_creazione_segnala_successo_anche_se_il_fornitore_e_in_un_altra_pagina(): void
+    {
+        for ($i = 1; $i <= 12; $i++) {
+            Fornitore::create([
+                'nome' => sprintf('Fornitore %02d', $i),
+                'ambito' => 'Alloggi',
+                'user_id' => $this->user->id,
+            ]);
+        }
+
+        Livewire::test(FornitoriIndex::class)
+            ->set('nuovoNome', 'Ultimo fornitore')
+            ->set('nuovoAmbito', 'Alloggi')
+            ->call('salvaFornitore')
+            ->assertHasNoErrors()
+            ->assertSee('Fornitore aggiunto.')
+            ->assertDontSee('Ultimo fornitore')
+            ->call('nextPage')
+            ->assertSee('Ultimo fornitore');
+    }
 }

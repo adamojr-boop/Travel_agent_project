@@ -7,10 +7,13 @@ use App\Models\Itinerario;
 use App\Models\Regione;
 use Livewire\Component;
 use Livewire\Attributes\Layout;
+use Livewire\WithPagination;
 
 #[Layout('components.layout')] 
 class ItinerariIndex extends Component
 {
+    use WithPagination;
+
     public $selectedType = 'all'; // Filtro: 'all', 'wedding', 'trip'
     public $regione = '';
     public $fornitore = '';
@@ -19,6 +22,22 @@ class ItinerariIndex extends Component
     public function setType($type)
     {
         $this->selectedType = $type;
+        $this->resetPage();
+    }
+
+    public function updatedSelectedType()
+    {
+        $this->resetPage();
+    }
+
+    public function updatedRegione()
+    {
+        $this->resetPage();
+    }
+
+    public function updatedFornitore()
+    {
+        $this->resetPage();
     }
 
     public function render()
@@ -39,7 +58,7 @@ class ItinerariIndex extends Component
         }
 
         return view('livewire.itinerari-index', [
-            'itinerari' => $query->latest()->get(),
+            'itinerari' => $query->latest()->orderByDesc('id')->paginate(12),
             'regioniOpzioni' => Regione::whereHas('itinerari', fn ($q) => $q->where('user_id', auth()->id()))->orderBy('nome')->get(['id', 'nome']),
             'fornitoriOpzioni' => Fornitore::where('user_id', auth()->id())->whereHas('itinerari', fn ($q) => $q->where('itinerari.user_id', auth()->id()))->orderBy('nome')->get(['id', 'nome']),
         ]);
@@ -53,6 +72,7 @@ class ItinerariIndex extends Component
             $itinerario->fornitori()->detach();
             $itinerario->voci()->delete();
             $itinerario->delete();
+            $this->resetPage();
             
             session()->flash('message', 'Itinerario eliminato con successo!');
         }

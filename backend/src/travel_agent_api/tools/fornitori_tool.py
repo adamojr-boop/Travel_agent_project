@@ -27,7 +27,6 @@ def cerca_fornitori(ambito: str = None, regione: str = None) -> str:
             if not fornitori:
                 return "Nessun fornitore trovato con questi criteri."
             return str(fornitori)
-        else:
-            return f"Errore dal server Laravel: {response.status_code} - {response.text[:200]}"
-    except Exception as e:
-        return f"Errore di connessione all'API interna ({url}): {str(e)}"
+        response.raise_for_status()
+    except httpx.HTTPError:
+        raise RuntimeError("Ricerca fornitori non riuscita.") from None

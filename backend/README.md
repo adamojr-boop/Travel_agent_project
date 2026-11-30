@@ -42,6 +42,19 @@ controllare che l'AI abbia fornito allo strumento le tappe richieste: la scheda
 non verifica le scelte dell'utente né garantisce che i luoghi siano risolti
 correttamente dal servizio esterno.
 
+L'interfaccia di chat conserva le tappe confermate per conversazione e può
+mostrare proposte di modifica da confermare o annullare, comprese le soste per
+i pasti. Per un luogo generico il prompt richiede di cercare una sede precisa
+o chiedere la zona se manca. Alcune dichiarazioni di modifica senza proposta
+vengono sostituite da un avviso; il controllo sul testo non riconosce tutte le
+possibili formulazioni e durante lo streaming può comparire testo provvisorio.
+L'AI può interpretare male la richiesta, non inviare la proposta o
+calcolare un percorso con tappe diverse: confrontare sempre lista e percorso.
+Una proposta o un percorso non costituiscono una prenotazione; date e budget
+non sono protetti da questa funzione. Le tappe confermate vengono inviate al
+modello insieme al contesto della chat. Confermare o annullare avvia una nuova
+risposta, che può comportare ulteriori chiamate e costi.
+
 ## Installazione
 
 Servono Python 3.10 o superiore, Poetry e chiavi API OpenAI e SerpApi.
@@ -84,9 +97,13 @@ non è sufficiente inviare soltanto il corpo della richiesta tramite `/docs`.
 ## Integrazione
 
 - `POST /chat/travel-agent/stream`: eventi JSON delimitati da newline (`chunk`,
-  `replace`, `done` o `error`), usati dall'interfaccia per la risposta in streaming.
+  `replace`, `stop_proposal`, `done` o `error`), usati dall'interfaccia per la risposta in streaming.
   `replace` sostituisce il testo precedente, per esempio con la scheda percorso.
-- `POST /chat/travel-agent`: restituisce i messaggi con la risposta aggiunta.
+  `stop_proposal` contiene le tappe proposte; Laravel le salva solo dopo `done`
+  e non modifica le tappe confermate senza l'azione dell'utente.
+- `POST /chat/travel-agent`: restituisce i messaggi con la risposta aggiunta,
+  ma segnala errore se l'agente produce una proposta di tappe, perché non ha
+  un'interfaccia per confermarla.
 - Le chiamate dal bot all'API interna Laravel includono un token condiviso e
   l'identità firmata dell'utente; il gestionale limita i dati a quell'utente.
 

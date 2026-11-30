@@ -176,4 +176,27 @@ class MigrationSafetyTest extends TestCase
         $this->expectExceptionMessage('Rollback bloccato');
         $migration->down();
     }
+
+    public function test_migrazione_tappe_conserva_le_chat_e_blocca_il_rollback_con_dati(): void
+    {
+        $migration = require database_path('migrations/2026_11_30_220000_add_chat_stop_confirmation.php');
+        $migration->down();
+        $user = User::factory()->create();
+        $id = DB::table('conversations')->insertGetId(['titolo' => 'Chat precedente', 'user_id' => $user->id]);
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseHas('conversations', ['id' => $id, 'titolo' => 'Chat precedente']);
+        foreach (['confirmed_stops', 'stop_proposal'] as $column) {
+            $data = json_encode(['Roma']);
+            DB::table('conversations')->where('id', $id)->update([$column => $data]);
+            try {
+                $migration->down();
+                $this->fail('Il rollback avrebbe dovuto fermarsi.');
+            } catch (RuntimeException $exception) {
+                $this->assertStringContainsString('Rollback bloccato', $exception->getMessage());
+            }
+            $this->assertSame($data, DB::table('conversations')->where('id', $id)->value($column));
+            DB::table('conversations')->where('id', $id)->update([$column => null]);
+        }
+    }
 }

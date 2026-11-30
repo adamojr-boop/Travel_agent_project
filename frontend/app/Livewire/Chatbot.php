@@ -10,6 +10,9 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -33,6 +36,11 @@ class Chatbot extends Component
     public $isEditingTitle = false;
     public bool $showPrivacyNotice = true;
     public string $responseError = '';
+    public string $stopFeedback = '';
+    #[Locked]
+    public array $confirmedStops = [];
+    #[Locked]
+    public ?array $stopProposal = null;
 
     protected $messages = [
         'currentMessage.required' => 'Please enter a message',
@@ -74,9 +82,11 @@ class Chatbot extends Component
     {
         abort_unless($conversation->user_id === auth()->id(), 404);
         $this->responseError = '';
+        $this->stopFeedback = '';
         $this->conversationId = $conversation->id;
         $this->conversationTitle = $conversation->titolo ?? 'Nuova Conversazione';
         $this->chatMessages = [];
+        $this->syncStops($conversation);
 
         $savedMessages = Message::where('conversation_id', $this->conversationId)
             ->orderBy('created_at', 'asc')
@@ -102,10 +112,72 @@ class Chatbot extends Component
 
     public function clearCurrentChat()
     {
-        $this->ownedConversation();
-        Message::where('conversation_id', $this->conversationId)->delete();
+        $conversation = DB::transaction(function () {
+            $conversation = Conversation::where('user_id', auth()->id())
+                ->whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
+            Message::where('conversation_id', $conversation->id)->delete();
+            $conversation->confirmed_stops = null;
+            $conversation->stop_proposal = null;
+            $conversation->stop_revision++;
+            $conversation->save();
+            return $conversation;
+        });
         $this->chatMessages = [];
+        $this->syncStops($conversation);
+        $this->stopFeedback = '';
         session()->flash('message', 'Chat svuotata!');
+    }
+
+    public function confirmStopProposal(string $id): void
+    {
+        $this->resolveStopProposal($id, true);
+    }
+
+    public function cancelStopProposal(string $id): void
+    {
+        $this->resolveStopProposal($id, false);
+    }
+
+    private function resolveStopProposal(string $id, bool $confirm): void
+    {
+        $result = DB::transaction(function () use ($id, $confirm) {
+            $conversation = Conversation::where('user_id', auth()->id())
+                ->whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
+            $proposal = $conversation->stop_proposal;
+            if (!is_array($proposal) || ($proposal['id'] ?? null) !== $id
+                || ($proposal['base_revision'] ?? null) !== $conversation->stop_revision) {
+                return [$conversation, null];
+            }
+
+            if ($confirm) {
+                $conversation->confirmed_stops = $proposal['tappe'];
+            }
+            $conversation->stop_revision++;
+            $conversation->stop_proposal = null;
+            $conversation->save();
+            $message = $confirm
+                ? 'Ho confermato le tappe della proposta.'
+                : 'Ho annullato la proposta di modifica delle tappe.';
+            Message::create(['conversation_id' => $conversation->id, 'role' => 'human', 'content' => $message]);
+            return [$conversation, $message];
+        });
+
+        [$conversation, $message] = $result;
+        $this->syncStops($conversation);
+        if ($message === null) {
+            $this->stopFeedback = 'Questa proposta non è più attuale. Controlla la proposta mostrata.';
+            return;
+        }
+        $this->stopFeedback = $confirm ? 'Tappe confermate.' : 'Proposta annullata; le tappe confermate restano invariate.';
+        $this->chatMessages[] = ['type' => 'human', 'content' => $message];
+        $this->userPrompt = $message;
+        $this->js('$wire.generateResponse');
+    }
+
+    private function syncStops(Conversation $conversation): void
+    {
+        $this->confirmedStops = $conversation->confirmed_stops ?? [];
+        $this->stopProposal = $conversation->stop_proposal;
     }
 
     public function startEditingTitle()
@@ -130,6 +202,7 @@ class Chatbot extends Component
         $this->ownedConversation();
         $this->validate();
         $this->responseError = '';
+        $this->stopFeedback = '';
 
         if (!$this->allowChatRequest(false)) {
             return;
@@ -156,7 +229,7 @@ class Chatbot extends Component
 
     public function generateResponse()
     {
-        $this->ownedConversation();
+        $conversation = $this->ownedConversation();
         $this->responseError = '';
 
         if (!$this->allowChatRequest(true)) {
@@ -169,7 +242,8 @@ class Chatbot extends Component
                 ->withOptions(['stream' => true])
                 ->withHeaders(['X-Agent-Identity' => AgentIdentity::issue(auth()->id())])
                 ->post($fastApiUrl . "/chat/travel-agent/stream", [
-                    'messages' => $this->chatMessages
+                    'messages' => $this->chatMessages,
+                    'confirmed_stops' => $conversation->confirmed_stops ?? [],
                 ]);
             $response->throw();
 
@@ -177,6 +251,7 @@ class Chatbot extends Component
             $full = '';
             $pending = '';
             $done = false;
+            $proposedStops = null;
 
             while (!$body->eof()) {
                 $pending .= $body->read(1024);
@@ -193,6 +268,18 @@ class Chatbot extends Component
                     } elseif ($event['type'] === 'replace' && isset($event['content']) && is_string($event['content'])) {
                         $full = $event['content'];
                         $this->stream(to: 'answer', content: $event['content'], replace: true);
+                    } elseif ($event['type'] === 'stop_proposal') {
+                        $validator = Validator::make($event, [
+                            'tappe' => ['present', 'array', 'max:50'],
+                            'tappe.*' => ['required', 'string', 'max:200'],
+                        ]);
+                        if ($validator->fails() || !array_is_list($event['tappe'])) {
+                            throw new RuntimeException('Invalid stop proposal.');
+                        }
+                        $proposedStops = array_map('trim', $event['tappe']);
+                        if (in_array('', $proposedStops, true)) {
+                            throw new RuntimeException('Invalid stop proposal.');
+                        }
                     } elseif ($event['type'] === 'done') {
                         $done = true;
                     } else {
@@ -203,6 +290,34 @@ class Chatbot extends Component
             if (!$done || $pending !== '') {
                 throw new RuntimeException('Incomplete chat stream.');
             }
+            $updated = DB::transaction(function () use ($conversation, $proposedStops, $full) {
+                $current = Conversation::where('user_id', auth()->id())
+                    ->whereKey($conversation->id)->lockForUpdate()->firstOrFail();
+                if ($current->stop_revision !== $conversation->stop_revision) {
+                    throw new RuntimeException('Stop state changed during generation.');
+                }
+                if ($proposedStops !== null) {
+                    if ($proposedStops !== ($current->confirmed_stops ?? [])) {
+                        $current->stop_revision++;
+                        $current->stop_proposal = [
+                            'id' => (string) Str::uuid(),
+                            'base_revision' => $current->stop_revision,
+                            'tappe' => $proposedStops,
+                        ];
+                        $current->save();
+                    } elseif ($current->stop_proposal !== null) {
+                        $current->stop_revision++;
+                        $current->stop_proposal = null;
+                        $current->save();
+                    }
+                }
+                Message::create([
+                    'conversation_id' => $current->id,
+                    'role' => 'ai',
+                    'content' => $full,
+                ]);
+                return $current;
+            });
         } catch (ConnectionException|RequestException|JsonException|RuntimeException $exception) {
             Log::warning('Generazione della risposta chat non riuscita.');
             $this->responseError = 'Non è stato possibile generare la risposta. Il tuo messaggio è stato salvato. Se hai richiesto il salvataggio di un itinerario, controlla prima se è stato creato.';
@@ -213,12 +328,7 @@ class Chatbot extends Component
             'type' => 'ai',
             'content' => $full
         ];
-
-        Message::create([
-            'conversation_id' => $this->conversationId,
-            'role' => 'ai',
-            'content' => $full
-        ]);
+        $this->syncStops($updated);
     }
 
     public function render()

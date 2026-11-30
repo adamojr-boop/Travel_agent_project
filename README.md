@@ -21,6 +21,12 @@ LangChain e OpenAI.
   Quando viene calcolato un percorso, una scheda mostra le tappe, i tempi e i
   link prodotti dallo strumento. Verificare che le tappe corrispondano alla
   richiesta: tempi e distanze non verificano la fattibilità della giornata.
+- Conservare per ogni chat un elenco di tappe approvate: proposte e modifiche
+  richiedono conferma esplicita, anche per ristoranti e altre soste. Le chat
+  preesistenti non vengono convertite automaticamente in tappe approvate.
+  Svuotare la chat cancella anche tappe e proposte; eliminare l'account cancella
+  le chat associate. La conferma o l'annullamento avvia una nuova risposta,
+  con possibili ulteriori consumi OpenAI e SerpApi.
 - Registrarsi con un codice d'invito: chat, itinerari e fornitori sono associati
   al singolo utente.
 
@@ -89,6 +95,12 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
      la pianificazione, e verificare fonti, pertinenza e consumo dei crediti.
    - [ ] Provare nella chat i percorsi tra tappe, la scelta del mezzo e i link
      Maps, verificando consumi, coerenza e gestione dei tratti non disponibili.
+   - [ ] Verificare in una chat reale la conferma delle tappe, già testata con
+     servizi simulati e migrazione provata su copia MySQL, prima di considerarla
+     pronta. L'AI può non proporre una modifica
+     quando necessario o calcolare un percorso diverso: verificare sempre
+     tappe e risultato. Date, budget e prenotazioni non sono protetti da
+     questa conferma; non viene effettuata alcuna prenotazione.
    - [ ] Chiarire da dove provengono le informazioni e quanti esempi usa
      l'assistente; verificare pertinenza, permessi e dati condivisi.
    - [ ] Distinguere esempi, dati dell'archivio e risultati esterni; rendere
@@ -176,6 +188,7 @@ di ripetere `php artisan migrate`. Una migrazione distruttiva già eseguita in
 passato non può recuperare dati cancellati: occorre un backup precedente.
 Il rollback della conversione è bloccato perché potrebbe eliminare modifiche;
 anche il rollback della migrazione dei giorni è bloccato se perderebbe dati.
+Il rollback delle colonne delle tappe è bloccato se contengono tappe o proposte.
 Altri rollback possono comunque eliminare dati: non eseguirli senza backup e
 verifica preventiva. Non usare `migrate:fresh` o `migrate:reset` su database
 con dati da conservare.

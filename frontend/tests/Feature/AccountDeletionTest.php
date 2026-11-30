@@ -25,6 +25,9 @@ class AccountDeletionTest extends TestCase
         ]);
         $other = User::factory()->create();
         $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Roma'];
+        $conversation->stop_proposal = ['id' => 'test-id', 'base_revision' => 0, 'tappe' => ['Milano']];
+        $conversation->save();
         $message = $conversation->messages()->create(['role' => 'human', 'content' => 'Test']);
         $trip = Itinerario::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
         $supplier = Fornitore::create(['nome' => 'Hotel', 'ambito' => 'Alloggi', 'user_id' => $user->id]);

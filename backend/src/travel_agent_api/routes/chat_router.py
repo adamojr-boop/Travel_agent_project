@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel  
+from pydantic import BaseModel, Field
 from travel_agent_api.services.agent_service import Agent  
 from travel_agent_api.agent_identity import verify_identity
 
@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 # Definizione del modello di dati per la richiesta di chat
 class ChatComplentionRequest(BaseModel):
     messages: list
+    confirmed_stops: list[str] = Field(default_factory=list, max_length=50)
     
     model_config = {
         "json_schema_extra": {
@@ -33,7 +34,7 @@ def chat_completion_stream(request: ChatComplentionRequest, identity: str = Depe
     """Restituisce eventi JSON delimitati da newline durante la generazione."""
     def generate():
         try:
-            for event in Agent(identity).stream(messages=request.messages):
+            for event in Agent(identity).stream(messages=request.messages, confirmed_stops=request.confirmed_stops):
                 yield json.dumps(event, ensure_ascii=False) + "\n"
             yield json.dumps({"type": "done"}) + "\n"
         except Exception as exc:
@@ -57,7 +58,7 @@ def chat_completion(request: ChatComplentionRequest, identity: str = Depends(ver
         agent = Agent(identity)
         
         # Elaborazione dei messaggi con l'agente
-        response = agent.run(messages=request.messages)
+        response = agent.run(messages=request.messages, confirmed_stops=request.confirmed_stops)
         
         # Partiamo dalla lista di messaggi ricevuti dalla richiesta
         updated_messages = list(request.messages)

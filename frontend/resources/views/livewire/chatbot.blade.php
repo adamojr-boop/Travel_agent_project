@@ -21,7 +21,7 @@
             </button>
             <ul class="dropdown-menu dropdown-menu-end">
                 <li><button type="button" wire:click="newConversation" class="dropdown-item"><i class="bi bi-plus-lg me-2"></i>Nuova chat</button></li>
-                <li><button type="button" wire:click="clearCurrentChat" wire:confirm="Sei sicura di voler svuotare i messaggi di questa chat?" class="dropdown-item text-danger"><i class="bi bi-trash me-2"></i>Svuota chat</button></li>
+                <li><button type="button" wire:click="clearCurrentChat" wire:confirm="Sei sicura di voler cancellare i messaggi, le tappe confermate e le proposte di questa chat?" class="dropdown-item text-danger"><i class="bi bi-trash me-2"></i>Svuota chat</button></li>
             </ul>
         </div>
     </div>
@@ -38,6 +38,20 @@
 
     @if($responseError)
     <div class="alert alert-danger small mb-0" role="alert">{{ $responseError }}</div>
+    @endif
+
+    @if(count($confirmedStops))
+    <details class="chat-stops">
+        <summary><i class="bi bi-geo-alt me-1" aria-hidden="true"></i> Tappe confermate ({{ count($confirmedStops) }})</summary>
+        <ol>
+            @foreach($confirmedStops as $stop)
+                <li>{{ $stop }}</li>
+            @endforeach
+        </ol>
+    </details>
+    @endif
+    @if($stopFeedback)
+    <div class="chat-stop-feedback" role="status">{{ $stopFeedback }}</div>
     @endif
 
     <div class="chat-box" style="border: 1px solid var(--lilac-ash);">
@@ -71,6 +85,29 @@
                 </div>
             </div>
         @endforelse 
+
+        @if($stopProposal)
+        <div class="chat-message received chat-stop-proposal">
+            <div class="chat-stop-proposal-content">
+                <h3 class="h6"><i class="bi bi-geo-alt me-1" aria-hidden="true"></i> Proposta di tappe da confermare</h3>
+                <p class="chat-stop-description">Le tappe confermate non cambiano finché non approvi. Controlla l'elenco completo:</p>
+                @if(count($stopProposal['tappe']))
+                    <ol>
+                        @foreach($stopProposal['tappe'] as $stop)
+                            <li>{{ $stop }}</li>
+                        @endforeach
+                    </ol>
+                @else
+                    <p class="chat-stop-description">La proposta rimuove tutte le tappe confermate.</p>
+                @endif
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-sm btn-primary-custom" wire:click="confirmStopProposal('{{ $stopProposal['id'] }}')" wire:loading.attr="disabled" wire:target="generateResponse">Conferma tappe</button>
+                    <button type="button" class="btn btn-sm btn-outline-custom" wire:click="cancelStopProposal('{{ $stopProposal['id'] }}')" wire:loading.attr="disabled" wire:target="generateResponse">Annulla proposta</button>
+                </div>
+                <p class="chat-stop-note">La conferma non è una prenotazione.</p>
+            </div>
+        </div>
+        @endif
 
         @if($userPrompt)
         <div wire:loading.flex wire:target="generateResponse" class="chat-message received">

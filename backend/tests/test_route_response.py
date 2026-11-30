@@ -9,6 +9,7 @@ from langgraph.prebuilt import create_react_agent
 
 from travel_agent_api.services.agent_service import Agent
 from travel_agent_api.tools.routes_finder import calcola_percorso
+from travel_agent_api.tools.stop_proposal import proponi_tappe
 
 
 class FakeModel(FakeMessagesListChatModel):
@@ -94,6 +95,66 @@ class RouteResponseTest(unittest.TestCase):
             (AIMessage(content="Risposta normale"), {"langgraph_node": "agent"}),
         ])
         self.assertEqual([{"type": "chunk", "content": "Risposta normale"}], list(agent.stream([])))
+
+    def test_stop_proposal_is_sent_for_confirmation_without_modifying_confirmed_stops(self):
+        model = FakeModel(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "proponi_tappe", "args": {"tappe": ["Roma", "Ristorante B"]},
+                "id": "proposal-1", "type": "tool_call",
+            }]),
+            AIMessage(content="La modifica attende conferma."),
+        ])
+        agent = self.make_agent()
+        agent.agent_executor = create_react_agent(model, [proponi_tappe])
+        confirmed = ["Roma", "Ristorante A"]
+        events = list(agent.stream([{"role": "user", "content": "Cambia ristorante"}], confirmed))
+        self.assertIn({"type": "stop_proposal", "tappe": ["Roma", "Ristorante B"]}, events)
+        self.assertEqual(["Roma", "Ristorante A"], confirmed)
+        history = agent._build_history([], confirmed)
+        self.assertIn('"Ristorante A"', history[0]["content"])
+
+    def test_claimed_proposal_without_tool_result_is_not_presented_as_real(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Ho aggiornato la proposta delle tappe includendo una sosta. "), {"langgraph_node": "agent"}),
+            (AIMessage(content='Controlla la nuova lista e scegli "Conferma tappe" o "Annulla proposta".'), {"langgraph_node": "agent"}),
+        ])
+
+        events = list(agent.stream([{"role": "user", "content": "Aggiungi una sosta"}], ["Roma"]))
+        self.assertEqual("replace", events[-1]["type"])
+        self.assertIn("non è stata creata", events[-1]["content"])
+        self.assertNotIn("stop_proposal", [event["type"] for event in events])
+
+    def test_suggesting_a_place_without_claiming_an_update_remains_normal_text(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Puoi valutare un ristorante a Roma. Vuoi aggiungerlo?"), {"langgraph_node": "agent"}),
+        ])
+        self.assertEqual(
+            [{"type": "chunk", "content": "Puoi valutare un ristorante a Roma. Vuoi aggiungerlo?"}],
+            list(agent.stream([], ["Roma"])),
+        )
+
+    def test_proposal_replaces_misleading_model_text_and_waits_for_confirmation(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Ho già aggiornato le tue tappe."), {"langgraph_node": "agent"}),
+            (ToolMessage(content='{"tappe":["Roma","Milano"]}', name="proponi_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+            (AIMessage(content="Modifica confermata."), {"langgraph_node": "agent"}),
+        ])
+        events = list(agent.stream([], ["Roma"]))
+        self.assertEqual("replace", events[-1]["type"])
+        self.assertIn("senza la tua approvazione", events[-1]["content"])
+        self.assertNotIn("già aggiornato", events[-1]["content"])
+        self.assertNotIn("Modifica confermata", events[-1]["content"])
+
+    def test_proposal_equal_to_confirmed_stops_does_not_request_confirmation(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content='{"tappe":["Roma"]}', name="proponi_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([], ["Roma"]))
+        self.assertEqual("Nessuna modifica alle tappe confermate.", events[-1]["content"])
 
     def test_multiple_tool_results_keep_every_card_and_run_uses_the_same_output(self):
         agent = self.make_agent()

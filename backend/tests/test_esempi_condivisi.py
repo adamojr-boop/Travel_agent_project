@@ -25,9 +25,10 @@ class EsempiCondivisiTest(unittest.TestCase):
     def test_agent_has_library_without_replacing_existing_prompt_or_private_tools(self):
         with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
              patch("travel_agent_api.services.agent_service.create_react_agent"):
-            agent = Agent("identity")
+            agent = Agent("identity", "professionale")
         names = {tool.name for tool in agent.tools}
-        self.assertTrue({"cerca_esempi_condivisi", "cerca_itinerari", "cerca_fornitori", "salva_bozza_itinerario", "cerca_luoghi", "calcola_percorso"} <= names)
+        self.assertTrue({"cerca_esempi_condivisi", "cerca_itinerari", "cerca_fornitori", "prepara_proposta_itinerario", "cerca_luoghi", "calcola_percorso"} <= names)
+        self.assertNotIn("salva_bozza_itinerario", names)
         agent.current_datetime = datetime(2026, 1, 1)
         history = agent._build_history([{"role": "user", "content": "Ciao"}])
         self.assertIn(ITINERARY_EXAMPLE, history[0]["content"])

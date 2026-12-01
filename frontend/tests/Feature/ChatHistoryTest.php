@@ -4,7 +4,9 @@ namespace Tests\Feature;
 
 use App\Livewire\Chatbot;
 use App\Livewire\ChatHistory;
+use App\Livewire\ItinerariEdit;
 use App\Models\Conversation;
+use App\Models\Itinerario;
 use App\Models\Message;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -18,6 +20,194 @@ use Tests\TestCase;
 class ChatHistoryTest extends TestCase
 {
     use RefreshDatabase;
+
+    private function propostaProfessionale(): array
+    {
+        return [
+            'titolo' => 'Roma', 'type' => 'trip', 'data_inizio' => '2027-04-15',
+            'data_fine' => '2027-04-17', 'persone' => 20, 'valuta' => 'EUR',
+            'giorni' => [[
+                'numero' => 1, 'data' => '2027-04-15', 'citta' => 'Rome',
+                'servizi' => [
+                    ['tipo' => 'Train Journey', 'titolo' => 'Train'],
+                    ['tipo' => 'Accommodation', 'titolo' => 'Hotel non richiesto'],
+                    ['tipo' => 'Meal', 'titolo' => 'Pranzo'],
+                ],
+            ]],
+        ];
+    }
+
+    public function test_proposta_richiede_revisione_e_salva_solo_la_versione_modificata(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $conversation->chat_mode = 'professionale';
+        $conversation->save();
+        $proposal = $this->propostaProfessionale();
+        Http::fake(['*' => Http::response(
+            json_encode(['type' => 'professional_proposal', 'proposal' => $proposal])."\n"
+            ."{\"type\":\"replace\",\"content\":\"Rivedi la proposta\"}\n{\"type\":\"done\"}\n"
+        )]);
+
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Prepara proposta')
+            ->call('ask')->call('generateResponse')
+            ->assertSet('hasProfessionalProposal', true)
+            ->assertSee("Rivedi e conferma l'itinerario", false)
+            ->assertSee(route('chat.proposal.review', $conversation->id));
+        $html = $chat->html();
+        $start = strpos($html, 'class="chat-box"');
+        $end = strpos($html, '<form id="submitForm"');
+        $this->assertNotFalse($start);
+        $this->assertNotFalse($end);
+        $this->assertStringContainsString("Rivedi e conferma l'itinerario", substr($html, $start, $end - $start));
+        $this->assertDatabaseCount('itinerari', 0);
+        $this->assertSame('Hotel non richiesto', $conversation->fresh()->professional_proposal['giorni'][0]['servizi'][1]['titolo']);
+        $this->get(route('chat.proposal.review', $conversation->id))->assertOk()->assertSee('Rivedi la proposta');
+
+        $review = Livewire::test(ItinerariEdit::class, ['conversationId' => $conversation->id])
+            ->assertSet('giorni.0.servizi.1.titolo', 'Hotel non richiesto')
+            ->call('rimuoviServizio', 0, 1)
+            ->set('giorni.0.intro', 'Benvenuto scritto manualmente')
+            ->set('giorni.0.servizi.1.descrizione', 'Descrizione scritta manualmente')
+            ->call('save')->assertHasNoErrors();
+        $itinerario = Itinerario::where('user_id', $user->id)->firstOrFail();
+        $this->assertSame('bozza', $itinerario->stato);
+        $this->assertSame(['Train', 'Pranzo'], $itinerario->giorni->first()->servizi->pluck('titolo')->all());
+        $this->assertNull($conversation->fresh()->professional_proposal);
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->assertDontSee("Rivedi e conferma l'itinerario", false);
+        $this->get(route('itinerari.show', $itinerario->id))->assertOk()
+            ->assertSee('Train')->assertSee('Pranzo')->assertDontSee('Hotel non richiesto')
+            ->assertSee('Benvenuto scritto manualmente')->assertSee('Descrizione scritta manualmente');
+        $this->get(route('itinerari.pdf', $itinerario->id))->assertOk();
+        $review->call('save')->assertHasErrors(['proposal']);
+        $this->assertDatabaseCount('itinerari', 1);
+    }
+
+    public function test_proposta_interrotta_o_in_modalita_privata_non_viene_salvata(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $event = json_encode(['type' => 'professional_proposal', 'proposal' => $this->propostaProfessionale()])."\n";
+        Http::fakeSequence()->push($event."{\"type\":\"done\"}\n")->push($event."{\"type\":\"error\"}\n");
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Proposta')->call('ask')->call('generateResponse')
+            ->assertSet('hasProfessionalProposal', false)
+            ->call('setChatMode', 'professionale')
+            ->set('currentMessage', 'Proposta')->call('ask')->call('generateResponse')
+            ->assertSet('hasProfessionalProposal', false);
+        $this->assertNull($conversation->fresh()->professional_proposal);
+        $this->assertDatabaseCount('itinerari', 0);
+    }
+
+    public function test_revisione_non_puo_salvare_proposta_cambiata_o_di_altro_utente(): void
+    {
+        $owner = User::factory()->create();
+        $other = User::factory()->create();
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $owner->id]);
+        $conversation->chat_mode = 'professionale';
+        $conversation->professional_proposal = $this->propostaProfessionale();
+        $conversation->save();
+        $this->actingAs($other)->get(route('chat.proposal.review', $conversation->id))->assertNotFound();
+        $this->actingAs($owner);
+        $review = Livewire::test(ItinerariEdit::class, ['conversationId' => $conversation->id]);
+        $conversation->increment('stop_revision');
+        $review->call('save')->assertHasErrors(['proposal']);
+        $this->assertDatabaseCount('itinerari', 0);
+        $this->assertNotNull($conversation->fresh()->professional_proposal);
+    }
+
+    public function test_ritorno_alla_chat_conserva_modifiche_incomplete_senza_salvare_bozza(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $conversation->chat_mode = 'professionale';
+        $conversation->professional_proposal = $this->propostaProfessionale();
+        $conversation->save();
+        Livewire::test(ItinerariEdit::class, ['conversationId' => $conversation->id])
+            ->call('rimuoviServizio', 0, 1)
+            ->set('giorni.0.servizi.0.titolo', '')
+            ->call('tornaAllaChat')->assertHasNoErrors()
+            ->assertRedirect(route('chat.index', $conversation->id));
+        $this->assertDatabaseCount('itinerari', 0);
+        $this->assertNotNull($conversation->fresh()->review_progress);
+        $this->assertSame('Hotel non richiesto', $conversation->fresh()->professional_proposal['giorni'][0]['servizi'][1]['titolo']);
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->assertSee('Modifiche in revisione conservate')
+            ->assertSee('Scarta modifiche');
+        Livewire::test(ItinerariEdit::class, ['conversationId' => $conversation->id])
+            ->assertSet('giorni.0.servizi.0.titolo', '')
+            ->assertCount('giorni.0.servizi', 2)
+            ->call('save')->assertHasErrors(['giorni.0.servizi.0.titolo'])
+            ->set('giorni.0.servizi.0.titolo', 'Treno corretto')
+            ->call('save')->assertHasNoErrors();
+        $itinerario = Itinerario::where('user_id', $user->id)->firstOrFail();
+        $this->assertSame(['Treno corretto', 'Pranzo'], $itinerario->giorni->first()->servizi->pluck('titolo')->all());
+        $this->assertNull($conversation->fresh()->review_progress);
+    }
+
+    public function test_revisione_in_corso_blocca_proposte_ai_e_puo_essere_scartata(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $conversation->chat_mode = 'professionale';
+        $conversation->professional_proposal = $this->propostaProfessionale();
+        $conversation->save();
+        Livewire::test(ItinerariEdit::class, ['conversationId' => $conversation->id])
+            ->set('titolo', 'Modifica incompleta')->call('tornaAllaChat')->assertHasNoErrors();
+        $oldProgress = $conversation->fresh()->review_progress;
+        $event = json_encode(['type' => 'professional_proposal', 'proposal' => $this->propostaProfessionale()])."\n";
+        Http::fake(['*' => Http::response($event."{\"type\":\"done\"}\n")]);
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Cambia programma')->call('ask')->call('generateResponse')
+            ->assertSet('hasReviewProgress', true);
+        Http::assertSent(fn ($request) => $request['review_in_progress'] === true);
+        $this->assertSame($oldProgress, $conversation->fresh()->review_progress);
+        $chat->call('discardReviewProgress')->assertSet('hasReviewProgress', false);
+        $this->assertNull($conversation->fresh()->review_progress);
+        $this->assertNotNull($conversation->fresh()->professional_proposal);
+    }
+
+    public function test_ritorno_senza_modifiche_non_blocca_il_bot(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $conversation->chat_mode = 'professionale';
+        $conversation->professional_proposal = $this->propostaProfessionale();
+        $conversation->save();
+        Livewire::test(ItinerariEdit::class, ['conversationId' => $conversation->id])
+            ->call('tornaAllaChat')->assertHasNoErrors();
+        $this->assertNull($conversation->fresh()->review_progress);
+    }
+
+    public function test_proposta_e_inviata_solo_in_modalita_professionale_e_svuotata_con_la_chat(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Chat', 'user_id' => $user->id]);
+        $conversation->chat_mode = 'professionale';
+        $conversation->professional_proposal = $this->propostaProfessionale();
+        $conversation->save();
+        Http::fake(['*' => Http::response("{\"type\":\"done\"}\n")]);
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->assertSee("Rivedi e conferma l'itinerario", false)
+            ->set('currentMessage', 'Modifica')->call('ask')->call('generateResponse')
+            ->call('setChatMode', 'privato')
+            ->assertDontSee("Rivedi e conferma l'itinerario", false)
+            ->set('currentMessage', 'Ciao')->call('ask')->call('generateResponse');
+        Http::assertSent(fn ($request) => $request['mode'] === 'professionale'
+            && $request['professional_proposal']['titolo'] === 'Roma');
+        Http::assertSent(fn ($request) => $request['mode'] === 'privato'
+            && $request['professional_proposal'] === null);
+        $chat->call('clearCurrentChat');
+        $this->assertNull($conversation->fresh()->professional_proposal);
+    }
 
     public function test_avviso_limite_sostituisce_il_suggerimento_e_scompare_quando_corretto(): void
     {
@@ -169,76 +359,166 @@ class ChatHistoryTest extends TestCase
         $this->assertDatabaseMissing('messages', ['role' => 'ai', 'content' => 'Percorso errato']);
     }
 
-    public function test_le_tappe_cambiano_solo_dopo_la_conferma_e_vengono_inviate_al_bot(): void
+    public function test_le_modifiche_in_chat_aggiornano_le_tappe_e_vengono_inviate_al_bot(): void
     {
         $this->actingAs(User::factory()->create());
-        $events = [
-            json_encode(['type' => 'stop_proposal', 'tappe' => ['Roma', 'Ristorante A']]),
-            json_encode(['type' => 'chunk', 'content' => 'Controlla la proposta.']),
-            json_encode(['type' => 'done']),
-        ];
-        Http::fakeSequence()->push(implode("\n", $events)."\n")->push("{\"type\":\"done\"}\n");
-
+        Http::fakeSequence()
+            ->push(json_encode(['type' => 'stops_update', 'tappe' => ['Roma', 'Ristorante A']])."\n"
+                ."{\"type\":\"replace\",\"content\":\"Tappe aggiornate.\"}\n{\"type\":\"done\"}\n")
+            ->push(json_encode(['type' => 'stops_update', 'tappe' => ['Roma']])."\n"
+                ."{\"type\":\"replace\",\"content\":\"Tappe aggiornate.\"}\n{\"type\":\"done\"}\n");
         $chat = Livewire::test(Chatbot::class)
-            ->set('currentMessage', 'Scegliamo Roma e il ristorante A')
-            ->call('ask')
-            ->call('generateResponse')
-            ->assertSee('Proposta di tappe da confermare')
-            ->assertSee('Ristorante A')
-            ->assertSet('confirmedStops', []);
-        $id = $chat->get('stopProposal')['id'];
-        $chat->call('confirmStopProposal', $id)
+            ->set('currentMessage', 'Aggiungi Roma e il ristorante A')
+            ->call('ask')->call('generateResponse')
             ->assertSet('confirmedStops', ['Roma', 'Ristorante A'])
-            ->assertSet('stopProposal', null)
-            ->assertSee('Tappe confermate.')
-            ->call('generateResponse');
-
+            ->assertDontSee('Conferma tappe')
+            ->set('currentMessage', 'Rimuovi il ristorante A')
+            ->call('ask')->call('generateResponse')
+            ->assertSet('confirmedStops', ['Roma']);
         Http::assertSent(fn ($request) => $request['confirmed_stops'] === ['Roma', 'Ristorante A']);
         $conversation = Conversation::findOrFail($chat->get('conversationId'));
-        $this->assertSame(['Roma', 'Ristorante A'], $conversation->confirmed_stops);
+        $this->assertSame(['Roma'], $conversation->confirmed_stops);
         $this->assertNull($conversation->stop_proposal);
     }
 
-    public function test_annullare_una_modifica_mantiene_le_scelte_e_la_proposta_scaduta_non_si_applica(): void
+    public function test_modalita_professionale_persistente_non_invia_tappe_private(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Casa', 'Rocca', 'Casa'];
+        $conversation->return_stop_index = 1;
+        $conversation->save();
+        Http::fake(['*' => Http::response("{\"type\":\"chunk\",\"content\":\"Proposta gruppo\"}\n{\"type\":\"done\"}\n")]);
+
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->assertSet('chatMode', 'privato')
+            ->call('setChatMode', 'professionale')
+            ->assertSet('chatMode', 'professionale')
+            ->assertDontSee('Tappe salvate')
+            ->set('currentMessage', 'Organizza il viaggio per un gruppo')
+            ->call('ask')->call('generateResponse')
+            ->assertSee('Proposta gruppo');
+        Http::assertSent(fn ($request) => $request['mode'] === 'professionale'
+            && $request['confirmed_stops'] === [] && $request['return_stop_index'] === null);
+        $this->assertSame('professionale', $conversation->fresh()->chat_mode);
+        $this->assertSame(['Casa', 'Rocca', 'Casa'], $conversation->fresh()->confirmed_stops);
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->assertSet('chatMode', 'professionale')
+            ->call('setChatMode', 'privato')
+            ->assertSet('chatMode', 'privato')
+            ->assertSee('Tappe salvate');
+    }
+
+    public function test_modalita_non_valida_o_manomessa_non_viene_accettata(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $chat = Livewire::test(Chatbot::class)
+            ->call('setChatMode', 'altra')
+            ->assertHasErrors(['mode']);
+        $this->expectException(CannotUpdateLockedPropertyException::class);
+        $chat->set('chatMode', 'professionale');
+    }
+
+    public function test_modalita_professionale_non_puo_sovrascrivere_le_tappe_private(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Casa', 'Rocca', 'Casa'];
+        $conversation->return_stop_index = 1;
+        $conversation->chat_mode = 'professionale';
+        $conversation->save();
+        Http::fake(['*' => Http::response(
+            "{\"type\":\"stops_update\",\"tappe\":[\"Roma\",\"Firenze\"],\"indice_ritorno\":null}\n{\"type\":\"done\"}\n"
+        )]);
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Prepara itinerario')
+            ->call('ask')->call('generateResponse')
+            ->assertSee('Non è stato possibile generare la risposta');
+        $this->assertSame(['Casa', 'Rocca', 'Casa'], $conversation->fresh()->confirmed_stops);
+        $this->assertSame(1, $conversation->fresh()->return_stop_index);
+    }
+
+    public function test_cambio_modalita_durante_generazione_non_salva_risposta_obsoleta(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        Http::fake(function () use ($conversation) {
+            $conversation->chat_mode = 'professionale';
+            $conversation->stop_revision++;
+            $conversation->save();
+            return Http::response("{\"type\":\"chunk\",\"content\":\"Risposta obsoleta\"}\n{\"type\":\"done\"}\n");
+        });
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Organizza')->call('ask')->call('generateResponse')
+            ->assertSee('Non è stato possibile generare la risposta');
+        $this->assertDatabaseMissing('messages', ['conversation_id' => $conversation->id, 'role' => 'ai']);
+    }
+
+    public function test_punto_di_ritorno_viene_salvato_inviato_e_aggiornato_con_le_tappe(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Casa', 'Rocca', 'Casa'];
+        $conversation->save();
+        Http::fakeSequence()
+            ->push(json_encode(['type' => 'return_point', 'indice_ritorno' => 1])."\n"
+                ."{\"type\":\"replace\",\"content\":\"Percorso\"}\n{\"type\":\"done\"}\n")
+            ->push(json_encode(['type' => 'stops_update', 'tappe' => ['Casa', 'Pranzo', 'Rocca', 'Casa'], 'indice_ritorno' => 2])."\n"
+                ."{\"type\":\"replace\",\"content\":\"Tappe aggiornate\"}\n{\"type\":\"done\"}\n");
+
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Il ritorno inizia a Rocca')->call('ask')->call('generateResponse')
+            ->assertSet('responseError', '');
+        $this->assertSame(1, $conversation->fresh()->return_stop_index);
+        $chat->set('currentMessage', 'Aggiungi pranzo')->call('ask')->call('generateResponse')
+            ->assertSet('responseError', '');
+        Http::assertSent(fn ($request) => $request['return_stop_index'] === 1
+            && $request['confirmed_stops'] === ['Casa', 'Rocca', 'Casa']);
+        $this->assertSame(2, $conversation->fresh()->return_stop_index);
+        $this->assertSame(['Casa', 'Pranzo', 'Rocca', 'Casa'], $conversation->fresh()->confirmed_stops);
+        $chat->call('clearCurrentChat');
+        $this->assertNull($conversation->fresh()->return_stop_index);
+    }
+
+    public function test_punto_di_ritorno_invalido_o_stream_interrotto_non_vengono_salvati(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Casa', 'Rocca', 'Casa'];
+        $conversation->return_stop_index = 1;
+        $conversation->save();
+        Http::fakeSequence()
+            ->push("{\"type\":\"return_point\",\"indice_ritorno\":2}\n{\"type\":\"done\"}\n")
+            ->push("{\"type\":\"stops_update\",\"tappe\":[\"Casa\",\"Pranzo\",\"Rocca\",\"Casa\"],\"indice_ritorno\":2}\n{\"type\":\"error\"}\n");
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id]);
+        $chat->set('currentMessage', 'Aggiorna')->call('ask')->call('generateResponse')
+            ->assertSee('Non è stato possibile generare la risposta');
+        $chat->set('currentMessage', 'Riprova')->call('ask')->call('generateResponse')
+            ->assertSee('Non è stato possibile generare la risposta');
+        $this->assertSame(1, $conversation->fresh()->return_stop_index);
+        $this->assertSame(['Casa', 'Rocca', 'Casa'], $conversation->fresh()->confirmed_stops);
+    }
+
+    public function test_una_proposta_precedente_non_viene_applicata_automaticamente(): void
     {
         $user = User::factory()->create();
         $this->actingAs($user);
         $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
         $conversation->confirmed_stops = ['Roma', 'Ristorante A'];
+        $proposal = ['id' => 'test-id', 'base_revision' => 0, 'tappe' => ['Roma', 'Ristorante B']];
+        $conversation->stop_proposal = $proposal;
         $conversation->save();
-        Http::fake(['*' => Http::response(
-            json_encode(['type' => 'stop_proposal', 'tappe' => ['Roma', 'Ristorante B']])."\n"
-            ."{\"type\":\"done\"}\n"
-        )]);
-
-        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
-            ->set('currentMessage', 'Proponi il ristorante B')
-            ->call('ask')
-            ->call('generateResponse')
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->assertSee('Proposta precedente non applicata')
             ->assertSee('Ristorante B')
-            ->assertSet('confirmedStops', ['Roma', 'Ristorante A']);
-        $id = $chat->get('stopProposal')['id'];
-        $chat->call('cancelStopProposal', $id)
             ->assertSet('confirmedStops', ['Roma', 'Ristorante A'])
-            ->assertSet('stopProposal', null)
-            ->call('confirmStopProposal', $id)
-            ->assertSee('Questa proposta non è più attuale');
-        $this->assertSame(['Roma', 'Ristorante A'], $conversation->fresh()->confirmed_stops);
-    }
-
-    public function test_una_proposta_di_un_altra_chat_non_puo_essere_confermata(): void
-    {
-        $first = User::factory()->create();
-        $second = User::factory()->create();
-        $conversation = Conversation::create(['titolo' => 'Privata', 'user_id' => $first->id]);
-        $conversation->stop_proposal = ['id' => 'test-id', 'base_revision' => 0, 'tappe' => ['Roma']];
-        $conversation->save();
-        $this->actingAs($second);
-
-        Livewire::test(Chatbot::class)->call('confirmStopProposal', 'test-id')
-            ->assertSee('Questa proposta non è più attuale');
-        $this->assertNull($conversation->fresh()->confirmed_stops);
-        $this->assertNotNull($conversation->fresh()->stop_proposal);
+            ->assertDontSee('Conferma tappe');
+        $this->assertSame($proposal, $conversation->fresh()->stop_proposal);
     }
 
     public function test_tappe_e_proposte_non_possono_essere_manomesse_dal_client(): void
@@ -248,27 +528,24 @@ class ChatHistoryTest extends TestCase
         Livewire::test(Chatbot::class)->set('confirmedStops', ['Tappa inventata']);
     }
 
-    public function test_rimozione_di_tutte_le_tappe_richiede_approvazione(): void
+    public function test_rimozione_di_tutte_le_tappe_avviene_in_chat(): void
     {
         $user = User::factory()->create();
         $this->actingAs($user);
         $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
         $conversation->confirmed_stops = ['Roma'];
         $conversation->save();
-        Http::fake(['*' => Http::response("{\"type\":\"stop_proposal\",\"tappe\":[]}\n{\"type\":\"done\"}\n")]);
+        Http::fake(['*' => Http::response("{\"type\":\"stops_update\",\"tappe\":[]}\n{\"type\":\"done\"}\n")]);
 
         $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
             ->set('currentMessage', 'Togli tutte le tappe')
             ->call('ask')
             ->call('generateResponse')
-            ->assertSee('La proposta rimuove tutte le tappe confermate.')
-            ->assertSet('confirmedStops', ['Roma']);
-        $chat->call('confirmStopProposal', $chat->get('stopProposal')['id'])
             ->assertSet('confirmedStops', []);
         $this->assertSame([], $conversation->fresh()->confirmed_stops);
     }
 
-    public function test_proposta_non_valida_non_sostituisce_quella_salvata(): void
+    public function test_aggiornamento_non_valido_non_sostituisce_le_tappe(): void
     {
         $user = User::factory()->create();
         $this->actingAs($user);
@@ -276,7 +553,7 @@ class ChatHistoryTest extends TestCase
         $proposal = ['id' => 'test-id', 'base_revision' => 0, 'tappe' => ['Roma']];
         $conversation->stop_proposal = $proposal;
         $conversation->save();
-        Http::fake(['*' => Http::response("{\"type\":\"stop_proposal\",\"tappe\":[\"   \"]}\n{\"type\":\"done\"}\n")]);
+        Http::fake(['*' => Http::response("{\"type\":\"stops_update\",\"tappe\":[\"   \"]}\n{\"type\":\"done\"}\n")]);
 
         Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
             ->set('currentMessage', 'Aggiorna')
@@ -284,6 +561,46 @@ class ChatHistoryTest extends TestCase
             ->call('generateResponse')
             ->assertSee('Non è stato possibile generare la risposta');
         $this->assertSame($proposal, $conversation->fresh()->stop_proposal);
+    }
+
+    public function test_le_tappe_sono_salvate_se_il_ricalcolo_del_percorso_fallisce(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Roma'];
+        $conversation->save();
+        Http::fake(['*' => Http::response(
+            json_encode(['type' => 'stops_update', 'tappe' => ['Roma', 'Milano']])."\n"
+            .json_encode(['type' => 'replace', 'content' => 'Tappe aggiornate. Non è stato possibile aggiornare il percorso: riprova il calcolo.'])."\n"
+            ."{\"type\":\"done\"}\n"
+        )]);
+
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Aggiungi Milano')
+            ->call('ask')->call('generateResponse')
+            ->assertSet('confirmedStops', ['Roma', 'Milano'])
+            ->assertSee('Non è stato possibile aggiornare il percorso');
+        $this->assertSame(['Roma', 'Milano'], $conversation->fresh()->confirmed_stops);
+    }
+
+    public function test_stream_interrotto_non_salva_le_tappe_annunciate(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Roma'];
+        $conversation->save();
+        Http::fake(['*' => Http::response(
+            json_encode(['type' => 'stops_update', 'tappe' => ['Roma', 'Milano']])."\n"
+            ."{\"type\":\"error\"}\n"
+        )]);
+
+        Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Aggiungi Milano')
+            ->call('ask')->call('generateResponse')
+            ->assertSee('Non è stato possibile generare la risposta');
+        $this->assertSame(['Roma'], $conversation->fresh()->confirmed_stops);
     }
 
     public function test_svuotare_la_chat_rimuove_tappe_e_proposte(): void
@@ -304,7 +621,7 @@ class ChatHistoryTest extends TestCase
         $this->assertSame(1, $conversation->fresh()->stop_revision);
     }
 
-    public function test_una_risposta_basata_su_tappe_non_piu_attuali_non_salva_la_proposta(): void
+    public function test_una_risposta_basata_su_tappe_non_piu_attuali_non_salva_la_modifica(): void
     {
         $user = User::factory()->create();
         $this->actingAs($user);
@@ -312,7 +629,7 @@ class ChatHistoryTest extends TestCase
         Http::fake(function () use ($conversation) {
             $conversation->stop_revision++;
             $conversation->save();
-            return Http::response(json_encode(['type' => 'stop_proposal', 'tappe' => ['Roma']])."\n"
+            return Http::response(json_encode(['type' => 'stops_update', 'tappe' => ['Roma']])."\n"
                 ."{\"type\":\"done\"}\n");
         });
 
@@ -322,7 +639,7 @@ class ChatHistoryTest extends TestCase
             ->call('generateResponse')
             ->assertSee('Non è stato possibile generare la risposta')
             ->assertSet('stopProposal', null);
-        $this->assertNull($conversation->fresh()->stop_proposal);
+        $this->assertNull($conversation->fresh()->confirmed_stops);
         $this->assertDatabaseMissing('messages', ['conversation_id' => $conversation->id, 'role' => 'ai']);
     }
 

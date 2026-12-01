@@ -315,6 +315,31 @@ body {
     min-width: 0;
 }
 
+.chat-mode {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    background: #fff;
+    border: 1px solid var(--border-color);
+    border-top: 0;
+    font-size: 0.875rem;
+}
+
+.chat-mode-option {
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--text-dark);
+    padding: 4px 10px;
+}
+
+.chat-mode-option.active {
+    background: var(--lavender);
+    border-color: var(--dusty-mauve);
+    font-weight: 600;
+}
+
 .chat-menu-toggle {
     color: var(--text-dark);
 }
@@ -451,32 +476,6 @@ body {
 .chat-box .chat-message.received .chat-message-avatar img {
     margin-right: 0;
     margin-left: 16px;
-}
-
-.chat-stop-proposal-content {
-    width: 100%;
-    min-width: 0;
-    font-weight: 400;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-}
-
-.chat-stop-proposal-content h3 {
-    font-weight: 600;
-}
-
-.chat-box .chat-stop-proposal .chat-stop-description {
-    margin: 0 0 12px;
-}
-
-.chat-stop-proposal-content ol {
-    padding-left: 24px;
-    margin-bottom: 12px;
-}
-
-.chat-box .chat-stop-proposal .chat-stop-note {
-    margin-top: 10px;
-    font-size: 0.875rem;
 }
 
 /* Ingrandimento degli avatar nei messaggi */

@@ -50,7 +50,7 @@ class AgentIdentityTests(unittest.TestCase):
                 [{"type": "chunk", "content": "ok"}, {"type": "done"}],
                 [json.loads(line) for line in response.text.splitlines()],
             )
-            agent.assert_called_once_with(identity)
+            agent.assert_called_once_with(identity, "privato", False)
 
     def test_chat_endpoint_forwards_route_replacements(self):
         client = TestClient(app)
@@ -66,6 +66,18 @@ class AgentIdentityTests(unittest.TestCase):
             {"type": "replace", "content": "Scheda percorso"},
             {"type": "done"},
         ], [json.loads(line) for line in response.text.splitlines()])
+
+    def test_chat_mode_is_validated_and_forwarded(self):
+        client = TestClient(app)
+        headers = {"X-Agent-Identity": signed(1, int(time.time()) + 60)}
+        with patch("travel_agent_api.routes.chat_router.Agent") as agent:
+            agent.return_value.stream.return_value = iter([])
+            response = client.post("/chat/travel-agent/stream", json={"messages": [], "mode": "professionale"}, headers=headers)
+            self.assertEqual(200, response.status_code)
+            agent.assert_called_once_with(headers["X-Agent-Identity"], "professionale", False)
+            invalid = client.post("/chat/travel-agent/stream", json={"messages": [], "mode": "altro"}, headers=headers)
+            self.assertEqual(422, invalid.status_code)
+            agent.assert_called_once()
 
     def test_chat_errors_do_not_expose_exception_details(self):
         client = TestClient(app)
@@ -142,10 +154,38 @@ class AgentIdentityTests(unittest.TestCase):
             post.return_value.json.return_value = {"id": 2, "stato": "bozza", "titolo": "Rome"}
             result = Agent._bind_identity(salva_bozza_itinerario, identity).invoke({
                 "titolo": "Rome", "type": "trip", "giorni": [{"numero": 1, "citta": "Rome"}],
+                "data_inizio": "2027-01-01", "data_fine": "2027-01-03",
             })
             self.assertIn("Bozza salvata", result)
             self.assertEqual(identity, post.call_args.kwargs["headers"]["X-Agent-Identity"])
             self.assertEqual("Rome", post.call_args.kwargs["json"]["giorni"][0]["citta"])
+
+    def test_draft_requires_valid_dates_and_accepts_real_service_categories(self):
+        identity = signed(1, int(time.time()) + 60)
+        tool = Agent._bind_identity(salva_bozza_itinerario, identity)
+        data = {
+            "titolo": "Rome", "type": "trip",
+            "giorni": [{"numero": 1, "servizi": [
+                {"tipo": category, "titolo": category}
+                for category in ("Train Journey", "Meal", "Visit", "Activity", "Da classificare")
+            ]}],
+        }
+        with patch("httpx.post") as post:
+            for dates in (
+                {},
+                {"data_inizio": "2027-02-30", "data_fine": "2027-03-02"},
+                {"data_inizio": "2027-03-03", "data_fine": "2027-03-02"},
+            ):
+                with self.subTest(dates=dates), self.assertRaises(ValueError):
+                    tool.invoke({**data, **dates})
+            post.assert_not_called()
+            post.return_value.status_code = 201
+            post.return_value.json.return_value = {"id": 2, "stato": "bozza", "titolo": "Rome"}
+            tool.invoke({**data, "data_inizio": "2027-03-01", "data_fine": "2027-03-03"})
+            self.assertEqual(
+                ["Train Journey", "Meal", "Visit", "Activity", "Da classificare"],
+                [service["tipo"] for service in post.call_args.kwargs["json"]["giorni"][0]["servizi"]],
+            )
 
 
 if __name__ == "__main__":

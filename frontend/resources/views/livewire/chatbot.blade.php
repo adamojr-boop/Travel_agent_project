@@ -21,9 +21,19 @@
             </button>
             <ul class="dropdown-menu dropdown-menu-end">
                 <li><button type="button" wire:click="newConversation" class="dropdown-item"><i class="bi bi-plus-lg me-2"></i>Nuova chat</button></li>
-                <li><button type="button" wire:click="clearCurrentChat" wire:confirm="Sei sicura di voler cancellare i messaggi, le tappe confermate e le proposte di questa chat?" class="dropdown-item text-danger"><i class="bi bi-trash me-2"></i>Svuota chat</button></li>
+                <li><button type="button" wire:click="clearCurrentChat" wire:confirm="Sei sicura di voler cancellare i messaggi, le tappe e le proposte precedenti di questa chat?" class="dropdown-item text-danger"><i class="bi bi-trash me-2"></i>Svuota chat</button></li>
             </ul>
         </div>
+    </div>
+
+    <div class="chat-mode" role="group" aria-label="Modalità chat">
+        <span>Modalità:</span>
+        <button type="button" class="chat-mode-option {{ $chatMode === 'privato' ? 'active' : '' }}"
+            aria-pressed="{{ $chatMode === 'privato' ? 'true' : 'false' }}"
+            wire:click="setChatMode('privato')" wire:loading.attr="disabled" wire:target="generateResponse,setChatMode">Privato</button>
+        <button type="button" class="chat-mode-option {{ $chatMode === 'professionale' ? 'active' : '' }}"
+            aria-pressed="{{ $chatMode === 'professionale' ? 'true' : 'false' }}"
+            wire:click="setChatMode('professionale')" wire:loading.attr="disabled" wire:target="generateResponse,setChatMode">Professionale</button>
     </div>
 
     @if($showPrivacyNotice)
@@ -40,9 +50,9 @@
     <div class="alert alert-danger small mb-0" role="alert">{{ $responseError }}</div>
     @endif
 
-    @if(count($confirmedStops))
+    @if($chatMode === 'privato' && count($confirmedStops))
     <details class="chat-stops">
-        <summary><i class="bi bi-geo-alt me-1" aria-hidden="true"></i> Tappe confermate ({{ count($confirmedStops) }})</summary>
+        <summary><i class="bi bi-geo-alt me-1" aria-hidden="true"></i> Tappe salvate ({{ count($confirmedStops) }})</summary>
         <ol>
             @foreach($confirmedStops as $stop)
                 <li>{{ $stop }}</li>
@@ -50,8 +60,20 @@
         </ol>
     </details>
     @endif
-    @if($stopFeedback)
-    <div class="chat-stop-feedback" role="status">{{ $stopFeedback }}</div>
+    @if($chatMode === 'privato' && $stopProposal)
+    <details class="chat-stops">
+        <summary>Proposta precedente non applicata</summary>
+        <p class="chat-stop-feedback">Per applicare una modifica, chiedilo nuovamente in chat.</p>
+        @if(count($stopProposal['tappe']))
+            <ol>
+                @foreach($stopProposal['tappe'] as $stop)
+                    <li>{{ $stop }}</li>
+                @endforeach
+            </ol>
+        @else
+            <p class="chat-stop-feedback">La proposta rimuoveva tutte le tappe.</p>
+        @endif
+    </details>
     @endif
 
     <div class="chat-box" style="border: 1px solid var(--lilac-ash);">
@@ -86,29 +108,6 @@
             </div>
         @endforelse 
 
-        @if($stopProposal)
-        <div class="chat-message received chat-stop-proposal">
-            <div class="chat-stop-proposal-content">
-                <h3 class="h6"><i class="bi bi-geo-alt me-1" aria-hidden="true"></i> Proposta di tappe da confermare</h3>
-                <p class="chat-stop-description">Le tappe confermate non cambiano finché non approvi. Controlla l'elenco completo:</p>
-                @if(count($stopProposal['tappe']))
-                    <ol>
-                        @foreach($stopProposal['tappe'] as $stop)
-                            <li>{{ $stop }}</li>
-                        @endforeach
-                    </ol>
-                @else
-                    <p class="chat-stop-description">La proposta rimuove tutte le tappe confermate.</p>
-                @endif
-                <div class="d-flex flex-wrap gap-2">
-                    <button type="button" class="btn btn-sm btn-primary-custom" wire:click="confirmStopProposal('{{ $stopProposal['id'] }}')" wire:loading.attr="disabled" wire:target="generateResponse">Conferma tappe</button>
-                    <button type="button" class="btn btn-sm btn-outline-custom" wire:click="cancelStopProposal('{{ $stopProposal['id'] }}')" wire:loading.attr="disabled" wire:target="generateResponse">Annulla proposta</button>
-                </div>
-                <p class="chat-stop-note">La conferma non è una prenotazione.</p>
-            </div>
-        </div>
-        @endif
-
         @if($userPrompt)
         <div wire:loading.flex wire:target="generateResponse" class="chat-message received">
             <div class="chat-message-avatar">
@@ -116,6 +115,25 @@
             </div>
             <div>
                 <p wire:stream="answer" style="white-space: pre-wrap;"></p>
+            </div>
+        </div>
+        @endif
+
+        @if($chatMode === 'professionale' && $hasProfessionalProposal)
+        <div class="chat-message received" wire:loading.remove wire:target="generateResponse">
+            <div class="chat-message-avatar">
+                <img src="/RagsAI-LOGO.png" alt="RagsAI">
+            </div>
+            <div class="flex-grow-1 text-start">
+                @if($hasReviewProgress)
+                    <p>Modifiche in revisione conservate. Completale o scartale prima di modificarle con il bot.</p>
+                @else
+                    <p>Controlla la proposta prima di salvarla come bozza.</p>
+                @endif
+                <a href="{{ route('chat.proposal.review', $conversationId) }}" class="btn btn-sm btn-primary mt-2">Rivedi e conferma l'itinerario</a>
+                @if($hasReviewProgress)
+                    <button type="button" wire:click="discardReviewProgress" wire:confirm="Scartare le modifiche della revisione e tornare alla proposta precedente?" class="btn btn-sm btn-outline-secondary mt-2">Scarta modifiche</button>
+                @endif
             </div>
         </div>
         @endif

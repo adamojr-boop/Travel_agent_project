@@ -199,4 +199,77 @@ class MigrationSafetyTest extends TestCase
             DB::table('conversations')->where('id', $id)->update([$column => null]);
         }
     }
+
+    public function test_migrazione_punto_di_ritorno_conserva_le_chat_e_blocca_il_rollback_con_dati(): void
+    {
+        $migration = require database_path('migrations/2026_12_01_140000_add_return_stop_index.php');
+        $migration->down();
+        $user = User::factory()->create();
+        $id = DB::table('conversations')->insertGetId(['titolo' => 'Chat precedente', 'user_id' => $user->id]);
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseHas('conversations', ['id' => $id, 'titolo' => 'Chat precedente', 'return_stop_index' => null]);
+        DB::table('conversations')->where('id', $id)->update(['return_stop_index' => 1]);
+        try {
+            $migration->down();
+            $this->fail('Il rollback avrebbe dovuto fermarsi.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Rollback bloccato', $exception->getMessage());
+        }
+        $this->assertEquals(1, DB::table('conversations')->where('id', $id)->value('return_stop_index'));
+    }
+
+    public function test_migrazione_modalita_preserva_chat_e_blocca_rollback_con_scelte(): void
+    {
+        $migration = require database_path('migrations/2026_12_01_143000_add_chat_mode.php');
+        $migration->down();
+        $user = User::factory()->create();
+        $id = DB::table('conversations')->insertGetId(['titolo' => 'Chat precedente', 'user_id' => $user->id]);
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseHas('conversations', ['id' => $id, 'titolo' => 'Chat precedente', 'chat_mode' => 'privato']);
+        DB::table('conversations')->where('id', $id)->update(['chat_mode' => 'professionale']);
+        try {
+            $migration->down();
+            $this->fail('Il rollback avrebbe dovuto fermarsi.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Rollback bloccato', $exception->getMessage());
+        }
+        $this->assertSame('professionale', DB::table('conversations')->where('id', $id)->value('chat_mode'));
+    }
+
+    public function test_migrazione_proposte_preserva_chat_e_blocca_rollback_con_dati(): void
+    {
+        $migration = require database_path('migrations/2026_12_01_151500_add_professional_proposal.php');
+        $migration->down();
+        $user = User::factory()->create();
+        $id = DB::table('conversations')->insertGetId(['titolo' => 'Chat precedente', 'user_id' => $user->id]);
+        $migration->up();
+        $migration->up();
+        $this->assertDatabaseHas('conversations', ['id' => $id, 'titolo' => 'Chat precedente', 'professional_proposal' => null]);
+        $proposal = json_encode(['titolo' => 'Roma']);
+        DB::table('conversations')->where('id', $id)->update(['professional_proposal' => $proposal]);
+        try {
+            $migration->down();
+            $this->fail('Il rollback avrebbe dovuto fermarsi.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Rollback bloccato', $exception->getMessage());
+        }
+        $this->assertSame($proposal, DB::table('conversations')->where('id', $id)->value('professional_proposal'));
+    }
+
+    public function test_migrazione_revisione_preserva_chat_e_blocca_rollback_con_dati(): void
+    {
+        $migration = require database_path('migrations/2026_12_01_160000_add_review_progress.php');
+        $migration->down();
+        $user = User::factory()->create();
+        $id = DB::table('conversations')->insertGetId(['titolo' => 'Chat precedente', 'user_id' => $user->id]);
+        $migration->up();
+        $this->assertDatabaseHas('conversations', ['id' => $id, 'titolo' => 'Chat precedente', 'review_progress' => null]);
+        $progress = json_encode(['titolo' => 'Modifica']);
+        DB::table('conversations')->where('id', $id)->update(['review_progress' => $progress]);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Rollback bloccato');
+        $migration->down();
+    }
 }

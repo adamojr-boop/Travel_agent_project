@@ -8,8 +8,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.prebuilt import create_react_agent
 
 from travel_agent_api.services.agent_service import Agent
+from travel_agent_api.tools.itinerari_tool import prepara_proposta_itinerario
+from travel_agent_api.tools.places_finder import cerca_luoghi
 from travel_agent_api.tools.routes_finder import calcola_percorso
-from travel_agent_api.tools.stop_proposal import proponi_tappe
+from travel_agent_api.tools.stop_proposal import aggiorna_tappe
 
 
 class FakeModel(FakeMessagesListChatModel):
@@ -22,6 +24,150 @@ class RouteResponseTest(unittest.TestCase):
         with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
              patch("travel_agent_api.services.agent_service.create_react_agent"):
             return Agent("identity")
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_professional_route_preserves_detailed_proposal_and_verified_link(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        route = calcola_percorso.invoke({
+            "tappe": [{"luogo": "Roma"}, {"luogo": "Firenze"}], "mezzo": "auto",
+        })
+        with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
+             patch("travel_agent_api.services.agent_service.create_react_agent"):
+            agent = Agent("identity", "professionale")
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+            (AIMessage(content="Day 1: Private Guide Service for 20 guests. "
+                               "[Percorso inventato](https://www.google.com/maps/dir/?inventato=1)"),
+             {"langgraph_node": "agent"}),
+        ])
+        answer = list(agent.stream([{"type": "human", "content": "Prepara itinerario e percorso per il gruppo"}]))[-1]["content"]
+        self.assertIn("Private Guide Service for 20 guests", answer)
+        self.assertIn("[Vedi tragitto]", answer)
+        self.assertNotIn("inventato=1", answer)
+        agent.model.invoke.assert_not_called()
+
+    def test_personal_and_professional_modes_use_separate_write_tools(self):
+        with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
+             patch("travel_agent_api.services.agent_service.create_react_agent"):
+            personal = Agent("identity", "privato")
+            professional = Agent("identity", "professionale")
+        personal_tools = {tool.name for tool in personal.tools}
+        professional_tools = {tool.name for tool in professional.tools}
+        self.assertIn("aggiorna_tappe", personal_tools)
+        self.assertNotIn("salva_bozza_itinerario", personal_tools)
+        self.assertNotIn("salva_bozza_itinerario", professional_tools)
+        self.assertIn("prepara_proposta_itinerario", professional_tools)
+        self.assertNotIn("aggiorna_tappe", professional_tools)
+        self.assertIn("calcola_percorso", professional_tools)
+
+    def test_professional_in_progress_review_disables_proposal_tool(self):
+        with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
+             patch("travel_agent_api.services.agent_service.create_react_agent"):
+            agent = Agent("identity", "professionale", review_in_progress=True)
+        self.assertNotIn("prepara_proposta_itinerario", {tool.name for tool in agent.tools})
+        self.assertIn("modifiche incomplete", agent._build_history([])[0]["content"])
+
+    def test_professional_proposal_omits_generated_descriptions(self):
+        result = prepara_proposta_itinerario.invoke({
+            "titolo": "Roma", "type": "trip",
+            "data_inizio": "2027-04-15", "data_fine": "2027-04-17",
+            "giorni": [{
+                "numero": 1, "citta": "Rome", "intro": "Testo inventato",
+                "servizi": [
+                    {"tipo": "Meal", "titolo": "Lunch", "descrizione": "Vista inventata"},
+                    {"tipo": "Visit", "titolo": "Museum", "inclusioni": ["Ticket"]},
+                ],
+            }, {"numero": 2, "servizi": []}],
+        })
+        days = json.loads(result)["giorni"]
+        self.assertNotIn("intro", days[0])
+        self.assertNotIn("descrizione", days[0]["servizi"][0])
+        self.assertEqual("Lunch", days[0]["servizi"][0]["titolo"])
+        self.assertEqual(["Ticket"], days[0]["servizi"][1]["inclusioni"])
+        self.assertEqual([], days[1]["servizi"])
+
+    def test_professional_missing_update_does_not_claim_changes_were_applied(self):
+        with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
+             patch("travel_agent_api.services.agent_service.create_react_agent"):
+            agent = Agent("identity", "professionale")
+        proposal = {
+            "titolo": "Roma", "type": "trip", "data_inizio": "2027-04-15",
+            "data_fine": "2027-04-17", "giorni": [{
+                "numero": 1, "servizi": [{"tipo": "Accommodation", "titolo": "Hotel"}],
+            }],
+        }
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Pernottamento rimosso."), {"langgraph_node": "agent"}),
+        ])
+        answer = list(agent.stream(
+            [{"type": "human", "content": "Rimuovi il pernottamento"}], professional_proposal=proposal,
+        ))[-1]["content"]
+        self.assertIn("non è stata aggiornata", answer)
+        self.assertNotIn("Pernottamento rimosso", answer)
+        history = agent.agent_executor.stream.call_args.args[0]["messages"]
+        self.assertIn('"titolo": "Hotel"', history[0]["content"])
+
+    @patch("httpx.post")
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_professional_prepares_proposal_without_saving_even_when_asked(self, search, post):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        model = FakeModel(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "calcola_percorso",
+                "args": {"tappe": [{"luogo": "Roma"}, {"luogo": "Firenze"}], "mezzo": "auto"},
+                "id": "route-1", "type": "tool_call",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "prepara_proposta_itinerario",
+                "args": {"titolo": "Group trip", "type": "trip", "persone": 20,
+                         "data_inizio": "2027-01-01", "data_fine": "2027-01-03",
+                         "giorni": [{"numero": 1, "citta": "Rome", "intro": "Testo inventato",
+                                     "servizi": [{"tipo": "Meal", "titolo": "Lunch",
+                                                  "descrizione": "Vista inventata"}]}]},
+                "id": "save-1", "type": "tool_call",
+            }]),
+            AIMessage(content="Bozza salvata per 20 persone."),
+        ])
+        with patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
+             patch("travel_agent_api.services.agent_service.create_react_agent"):
+            agent = Agent("identity", "professionale")
+        agent.agent_executor = create_react_agent(model, agent.tools)
+        events = list(agent.stream([{"type": "human", "content": "Confermo: salva la bozza e calcola il percorso"}]))
+        self.assertNotIn("Bozza salvata", events[-1]["content"])
+        self.assertIn("revisione", events[-1]["content"])
+        self.assertIn("[Vedi tragitto]", events[-1]["content"])
+        proposal = next(event["proposal"] for event in events if event["type"] == "professional_proposal")
+        self.assertEqual(20, proposal["persone"])
+        self.assertNotIn("intro", proposal["giorni"][0])
+        self.assertNotIn("descrizione", proposal["giorni"][0]["servizi"][0])
+        post.assert_not_called()
+        self.assertNotIn("stops_update", [event["type"] for event in events])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_professional_route_only_does_not_duplicate_model_route_details(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        routes = [calcola_percorso.invoke({
+            "tappe": [{"luogo": "Roma"}, {"luogo": "Firenze"}], "mezzo": mezzo,
+        }) for mezzo in ("auto", "mezzi_pubblici")]
+        for request in (
+            "Calcola il percorso, senza modificare il programma.",
+            "in auto o mezzi",
+        ):
+            with self.subTest(request=request), \
+                 patch("travel_agent_api.services.agent_service.ChatOpenAI"), \
+                 patch("travel_agent_api.services.agent_service.create_react_agent"):
+                agent = Agent("identity", "professionale")
+                agent.agent_executor.stream.return_value = iter([
+                    (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id=str(i)),
+                     {"langgraph_node": "tools"})
+                    for i, route in enumerate(routes)
+                ] + [(AIMessage(content="Distanza inventata e [link](https://www.google.com/maps/dir/?inventato=1)"),
+                      {"langgraph_node": "agent"})])
+                answer = list(agent.stream([{"type": "human", "content": request}]))[-1]["content"]
+                self.assertEqual(2, answer.count("### Percorso calcolato"))
+                self.assertNotIn("Distanza inventata", answer)
+                self.assertNotIn("percorso nella scheda seguente", answer)
 
     @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
     def test_graph_uses_calculated_stops_and_links_instead_of_model_answer(self, search):
@@ -80,6 +226,30 @@ class RouteResponseTest(unittest.TestCase):
         self.assertNotIn("Prendi la strada provinciale", card)
         self.assertNotIn("Svolta a sinistra", card)
 
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_six_stop_card_shows_outbound_and_return_from_rocca(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        route = calcola_percorso.invoke({
+            "tappe": [{"luogo": stop} for stop in ["Cisterna", "Santo Stefano", "Rocca",
+                                                        "Pane Amaro", "Ariccia", "Cisterna"]],
+            "mezzo": "auto",
+            "indice_ritorno": 2,
+        })
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        card = list(agent.stream([]))[-1]["content"]
+        outward = parse_qs(urlparse(card.split("[Andata](", 1)[1].split(")", 1)[0]).query)
+        back = parse_qs(urlparse(card.split("[Ritorno](", 1)[1].split(")", 1)[0]).query)
+        self.assertEqual(["Cisterna"], outward["origin"])
+        self.assertEqual(["Rocca"], outward["destination"])
+        self.assertEqual(["Santo Stefano"], outward["waypoints"])
+        self.assertEqual(["Rocca"], back["origin"])
+        self.assertEqual(["Cisterna"], back["destination"])
+        self.assertEqual(["Pane Amaro|Ariccia"], back["waypoints"])
+
     def test_unverified_route_link_is_replaced_and_regular_text_is_preserved(self):
         agent = self.make_agent()
         agent.agent_executor.stream.return_value = iter([
@@ -96,24 +266,146 @@ class RouteResponseTest(unittest.TestCase):
         ])
         self.assertEqual([{"type": "chunk", "content": "Risposta normale"}], list(agent.stream([])))
 
-    def test_stop_proposal_is_sent_for_confirmation_without_modifying_confirmed_stops(self):
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_request_to_resend_route_retries_without_trusting_model_link(self, search):
+        stops = ["Cisterna", "Santo Stefano", "Rocca", "Pane Amaro", "Ariccia", "Cisterna"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Percorso: https://www.google.com/maps/dir/?inventato=1"),
+             {"langgraph_node": "agent"}),
+        ])
+        agent.model.bind_tools.return_value.invoke.return_value = AIMessage(content="", tool_calls=[{
+            "name": "calcola_percorso",
+            "args": {"tappe": [{"luogo": stop} for stop in stops], "mezzo": "auto", "indice_ritorno": 2},
+            "id": "retry", "type": "tool_call",
+        }])
+        events = list(agent.stream([{"type": "human", "content": "Puoi rimandarmi programma e percorso?"}], stops))
+        card = events[-1]["content"]
+        self.assertIn("[Andata]", card)
+        self.assertIn("[Ritorno]", card)
+        self.assertNotIn("inventato=1", card)
+        self.assertEqual(5, search.call_count)
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_resend_rejects_retry_that_changes_saved_stops(self, search):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Non riesco a generare un link."), {"langgraph_node": "agent"}),
+        ])
+        agent.model.bind_tools.return_value.invoke.return_value = AIMessage(content="", tool_calls=[{
+            "name": "calcola_percorso",
+            "args": {"tappe": [{"luogo": "Roma"}, {"luogo": "Firenze"}], "mezzo": "auto"},
+            "id": "retry", "type": "tool_call",
+        }])
+        events = list(agent.stream([{"type": "human", "content": "E il link maps?"}], ["Roma", "Milano"]))
+        self.assertIn("Non sono riuscito", events[-1]["content"])
+        search.assert_not_called()
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_resend_does_not_show_route_with_different_stops(self, search):
+        stops = ["Roma", "Milano"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        wrong_route = {
+            "fonte": "Google Maps tramite SerpApi", "mezzo": "auto",
+            "tratti": [{"da": "Roma", "a": "Firenze", "stato": "nessun percorso trovato"}],
+            "link_maps": [{"da": "Roma", "a": "Firenze", "url": "https://example.com"}],
+            "nota": "Tempi indicativi",
+        }
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(wrong_route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        agent.model.bind_tools.return_value.invoke.return_value = AIMessage(content="", tool_calls=[{
+            "name": "calcola_percorso", "args": {"tappe": [{"luogo": s} for s in stops], "mezzo": "auto"},
+            "id": "retry", "type": "tool_call",
+        }])
+        events = list(agent.stream([{"type": "human", "content": "Rimandami il percorso"}], stops))
+        self.assertTrue(all("Firenze" not in event.get("content", "") for event in events))
+        self.assertIn("Milano", events[-1]["content"])
+
+    def test_unverified_route_link_does_not_discard_restaurant_options(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content='{"risultati":[{"title":"McDonald’s Roma","address":"Via Esempio 1"}]}',
+                         name="cerca_luoghi", tool_call_id="1"), {"langgraph_node": "tools"}),
+            (AIMessage(content="Puoi valutare McDonald’s Roma, Via Esempio 1. "),
+             {"langgraph_node": "agent"}),
+            (AIMessage(content="[Percorso](https://www.google.com/maps/"), {"langgraph_node": "agent"}),
+            (AIMessage(content="dir/?api=1&origin=Roma&destination=Milano). Vuoi aggiungerlo?"),
+             {"langgraph_node": "agent"}),
+        ])
+
+        events = list(agent.stream([{"role": "user", "content": "Aggiungiamo un McDonald a cena?"}], ["Roma"]))
+        self.assertEqual("replace", events[-1]["type"])
+        self.assertIn("McDonald’s Roma, Via Esempio 1", events[-1]["content"])
+        self.assertIn("Vuoi aggiungerlo?", events[-1]["content"])
+        self.assertNotIn("google.com/maps/dir", events[-1]["content"])
+        self.assertIn("non verificato", events[-1]["content"])
+
+    def test_removal_of_unverified_routes_preserves_place_links(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content=(
+                "[Locale](https://www.google.com/maps/search/?api=1&query=Roma) "
+                "Percorsi: https://maps.google.com/maps/dir/A/B e https://maps.app.goo.gl/example"
+            )), {"langgraph_node": "agent"}),
+        ])
+        result = list(agent.stream([]))[-1]["content"]
+        self.assertIn("[Locale](https://www.google.com/maps/search/?api=1&query=Roma)", result)
+        self.assertEqual(2, result.count("(percorso non verificato)"))
+        self.assertNotIn("maps.app.goo.gl", result)
+        self.assertNotIn("maps.google.com/maps/dir", result)
+
+    @patch("travel_agent_api.tools.places_finder.GoogleSearch")
+    def test_restaurant_search_can_update_stops_and_calculate_route(self, search):
+        search.return_value.get_dict.return_value = {
+            "local_results": [{"title": "Fast food Roma", "address": "Via Esempio 1, Roma"}]
+        }
         model = FakeModel(responses=[
             AIMessage(content="", tool_calls=[{
-                "name": "proponi_tappe", "args": {"tappe": ["Roma", "Ristorante B"]},
+                "name": "cerca_luoghi", "args": {"query": "fast food Roma"},
+                "id": "search-1", "type": "tool_call",
+            }]),
+            AIMessage(content="", tool_calls=[{
+                "name": "aggiorna_tappe", "args": {"tappe": ["Roma", "Fast food Roma, Via Esempio 1"], "mezzo": "auto"},
                 "id": "proposal-1", "type": "tool_call",
             }]),
-            AIMessage(content="La modifica attende conferma."),
+            AIMessage(content="Proposta da confermare."),
         ])
         agent = self.make_agent()
-        agent.agent_executor = create_react_agent(model, [proponi_tappe])
+        agent.agent_executor = create_react_agent(model, [cerca_luoghi, aggiorna_tappe])
+        with patch("travel_agent_api.tools.routes_finder.GoogleSearch") as directions:
+            directions.return_value.get_dict.return_value = {
+                "directions": [{"formatted_distance": "1 km", "formatted_duration": "15 min", "trips": []}]
+            }
+            events = list(agent.stream([{"role": "user", "content": "Aggiungi una sosta per cena"}], ["Roma"]))
+        self.assertIn({"type": "stops_update", "tappe": ["Roma", "Fast food Roma, Via Esempio 1"], "indice_ritorno": None}, events)
+        self.assertIn("Tappe aggiornate.", events[-1]["content"])
+        self.assertIn("[Vedi tragitto]", events[-1]["content"])
+        self.assertIn("Fast food Roma, Via Esempio 1", events[-1]["content"])
+        search.assert_called_once()
+
+    def test_stop_update_without_transport_asks_for_transport(self):
+        model = FakeModel(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "aggiorna_tappe", "args": {"tappe": ["Roma", "Ristorante B"]},
+                "id": "proposal-1", "type": "tool_call",
+            }]),
+            AIMessage(content="Tappe aggiornate."),
+        ])
+        agent = self.make_agent()
+        agent.agent_executor = create_react_agent(model, [aggiorna_tappe])
         confirmed = ["Roma", "Ristorante A"]
         events = list(agent.stream([{"role": "user", "content": "Cambia ristorante"}], confirmed))
-        self.assertIn({"type": "stop_proposal", "tappe": ["Roma", "Ristorante B"]}, events)
+        self.assertIn({"type": "stops_update", "tappe": ["Roma", "Ristorante B"], "indice_ritorno": None}, events)
+        self.assertIn("indica il mezzo", events[-1]["content"])
         self.assertEqual(["Roma", "Ristorante A"], confirmed)
         history = agent._build_history([], confirmed)
         self.assertIn('"Ristorante A"', history[0]["content"])
 
-    def test_claimed_proposal_without_tool_result_is_not_presented_as_real(self):
+    def test_claimed_update_without_tool_result_is_not_presented_as_real(self):
         agent = self.make_agent()
         agent.agent_executor.stream.return_value = iter([
             (AIMessage(content="Ho aggiornato la proposta delle tappe includendo una sosta. "), {"langgraph_node": "agent"}),
@@ -122,8 +414,8 @@ class RouteResponseTest(unittest.TestCase):
 
         events = list(agent.stream([{"role": "user", "content": "Aggiungi una sosta"}], ["Roma"]))
         self.assertEqual("replace", events[-1]["type"])
-        self.assertIn("non è stata creata", events[-1]["content"])
-        self.assertNotIn("stop_proposal", [event["type"] for event in events])
+        self.assertIn("Non è stato possibile aggiornare", events[-1]["content"])
+        self.assertNotIn("stops_update", [event["type"] for event in events])
 
     def test_suggesting_a_place_without_claiming_an_update_remains_normal_text(self):
         agent = self.make_agent()
@@ -135,26 +427,248 @@ class RouteResponseTest(unittest.TestCase):
             list(agent.stream([], ["Roma"])),
         )
 
-    def test_proposal_replaces_misleading_model_text_and_waits_for_confirmation(self):
+    def test_update_replaces_misleading_model_text(self):
         agent = self.make_agent()
         agent.agent_executor.stream.return_value = iter([
             (AIMessage(content="Ho già aggiornato le tue tappe."), {"langgraph_node": "agent"}),
-            (ToolMessage(content='{"tappe":["Roma","Milano"]}', name="proponi_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+            (ToolMessage(content='{"tappe":["Roma","Milano"]}', name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
             (AIMessage(content="Modifica confermata."), {"langgraph_node": "agent"}),
         ])
         events = list(agent.stream([], ["Roma"]))
         self.assertEqual("replace", events[-1]["type"])
-        self.assertIn("senza la tua approvazione", events[-1]["content"])
+        self.assertIn("Tappe aggiornate", events[-1]["content"])
         self.assertNotIn("già aggiornato", events[-1]["content"])
         self.assertNotIn("Modifica confermata", events[-1]["content"])
 
-    def test_proposal_equal_to_confirmed_stops_does_not_request_confirmation(self):
+    def test_same_stops_do_not_claim_a_change(self):
         agent = self.make_agent()
         agent.agent_executor.stream.return_value = iter([
-            (ToolMessage(content='{"tappe":["Roma"]}', name="proponi_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+            (ToolMessage(content='{"tappe":["Roma"]}', name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
         ])
         events = list(agent.stream([], ["Roma"]))
-        self.assertEqual("Nessuna modifica alle tappe confermate.", events[-1]["content"])
+        self.assertIn("Le tappe sono già aggiornate.", events[-1]["content"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_failed_route_keeps_stop_update_and_reports_failure(self, search):
+        search.return_value.get_dict.return_value = {"error": "segreto"}
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content='{"tappe":["Roma","Milano"],"mezzo":"auto"}',
+                         name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([], ["Roma"]))
+        self.assertIn({"type": "stops_update", "tappe": ["Roma", "Milano"], "indice_ritorno": None}, events)
+        self.assertIn("Non è stato possibile aggiornare il percorso", events[-1]["content"])
+        self.assertNotIn("segreto", events[-1]["content"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_stop_update_routes_back_from_the_requested_stop(self, search):
+        stops = ["Cisterna", "Santo Stefano", "Rocca", "Pane Amaro", "Ariccia", "Cisterna"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps({"tappe": stops, "mezzo": "auto", "indice_ritorno": 2}),
+                         name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([], stops[:-2] + [stops[-1]]))
+        card = events[-1]["content"]
+        outward = parse_qs(urlparse(card.split("[Andata](", 1)[1].split(")", 1)[0]).query)
+        back = parse_qs(urlparse(card.split("[Ritorno](", 1)[1].split(")", 1)[0]).query)
+        self.assertEqual(["Rocca"], outward["destination"])
+        self.assertEqual(["Rocca"], back["origin"])
+        self.assertEqual(["Pane Amaro|Ariccia"], back["waypoints"])
+        self.assertEqual(["Cisterna"], back["destination"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_long_updated_route_preserves_all_stops(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        stops = [f"Tappa {i}" for i in range(13)]
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps({"tappe": stops, "mezzo": "auto"}),
+                         name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([], []))
+        self.assertEqual(12, search.call_count)
+        self.assertIn("Tappa 12", events[-1]["content"])
+        self.assertEqual(2, events[-1]["content"].count("### Percorso calcolato"))
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_resend_includes_program_and_preserves_return_point_when_tool_omits_it(self, search):
+        stops = ["Cisterna", "Santo Stefano", "Montanara", "Rocca", "Ariccia", "Cisterna"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        route = calcola_percorso.invoke({
+            "tappe": [{"luogo": stop} for stop in stops], "mezzo": "auto",
+        })
+        agent = self.make_agent()
+        agent.model.invoke.return_value = AIMessage(content="### Programma\nPranzo alla Montanara.")
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream(
+            [{"type": "human", "content": "Rimandami programma e percorso"}], stops, 3,
+        ))
+        answer = events[-1]["content"]
+        self.assertIn("### Programma\nPranzo alla Montanara.", answer)
+        self.assertIn("### Percorso calcolato", answer)
+        outward = parse_qs(urlparse(answer.split("[Andata](", 1)[1].split(")", 1)[0]).query)
+        back = parse_qs(urlparse(answer.split("[Ritorno](", 1)[1].split(")", 1)[0]).query)
+        self.assertEqual(["Rocca"], outward["destination"])
+        self.assertEqual(["Rocca"], back["origin"])
+        self.assertEqual(["Ariccia"], back["waypoints"])
+        self.assertEqual(5, search.call_count)
+        instructions = agent.model.invoke.call_args.args[0][-1]["content"]
+        self.assertIn('"Montanara"', instructions)
+        self.assertIn('"Ariccia"', instructions)
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_initial_trip_request_includes_program_after_updating_stops(self, search):
+        stops = ["Casa", "Pranzo", "Rocca", "Casa"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        agent.model.invoke.return_value = AIMessage(content="### Programma\nPranzo e visita a Rocca.")
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps({"tappe": stops, "mezzo": "auto", "indice_ritorno": 2}),
+                         name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([{"type": "human", "content": "Organizza una gita in auto"}]))
+        self.assertIn({"type": "stops_update", "tappe": stops, "indice_ritorno": 2}, events)
+        self.assertIn("### Programma", events[-1]["content"])
+        self.assertIn("[Andata]", events[-1]["content"])
+        self.assertIn("[Ritorno]", events[-1]["content"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_resend_via_unchanged_stop_update_keeps_program_and_return(self, search):
+        stops = ["Casa", "Pranzo", "Rocca", "Cena", "Casa"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        agent.model.invoke.return_value = AIMessage(content="### Programma\nPranzo e cena.")
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps({"tappe": stops, "mezzo": "auto"}),
+                         name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream(
+            [{"type": "human", "content": "Puoi rimandarmi il programma e il percorso aggiornati?"}],
+            stops, 2,
+        ))
+        self.assertIn({"type": "stops_update", "tappe": stops, "indice_ritorno": 2}, events)
+        answer = events[-1]["content"]
+        self.assertIn("### Programma", answer)
+        self.assertIn("[Andata]", answer)
+        self.assertIn("[Ritorno]", answer)
+        self.assertNotIn("Le tappe sono già aggiornate", answer)
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_retry_uses_saved_return_point_when_model_omits_it(self, search):
+        stops = ["Casa", "Rocca", "Cena", "Casa"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (AIMessage(content="Non riesco a trovare il link."), {"langgraph_node": "agent"}),
+        ])
+        agent.model.bind_tools.return_value.invoke.return_value = AIMessage(content="", tool_calls=[{
+            "name": "calcola_percorso",
+            "args": {"tappe": [{"luogo": stop} for stop in stops], "mezzo": "auto"},
+            "id": "retry", "type": "tool_call",
+        }])
+        answer = list(agent.stream([{"type": "human", "content": "Rimandami il percorso"}], stops, 1))[-1]["content"]
+        back = parse_qs(urlparse(answer.split("[Ritorno](", 1)[1].split(")", 1)[0]).query)
+        self.assertEqual(["Rocca"], back["origin"])
+        self.assertEqual(["Cena"], back["waypoints"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_resend_does_not_replace_saved_return_point_with_model_guess(self, search):
+        stops = ["Casa", "Rocca", "Cena", "Casa"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        route = calcola_percorso.invoke({
+            "tappe": [{"luogo": stop} for stop in stops], "mezzo": "auto", "indice_ritorno": 2,
+        })
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([{"type": "human", "content": "Rimandami il percorso"}], stops, 1))
+        back = parse_qs(urlparse(events[-1]["content"].split("[Ritorno](", 1)[1].split(")", 1)[0]).query)
+        self.assertEqual(["Rocca"], back["origin"])
+        self.assertNotIn("return_point", [event["type"] for event in events])
+
+    def test_resend_does_not_change_saved_stops(self):
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content='{"tappe":["Casa","Altro"]}', name="aggiorna_tappe", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream(
+            [{"type": "human", "content": "Rimandami il percorso"}], ["Casa", "Rocca", "Casa"], 1,
+        ))
+        self.assertNotIn("stops_update", [event["type"] for event in events])
+        self.assertIn("senza modificare le tappe", events[-1]["content"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_saved_return_point_tracks_insertions_and_is_cleared_if_removed(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        old = ["Casa", "Rocca", "Casa"]
+        for updated, expected in [
+            (["Casa", "Pranzo", "Rocca", "Casa"], 2),
+            (["Casa", "Pranzo", "Casa"], None),
+        ]:
+            agent.agent_executor.stream.return_value = iter([
+                (ToolMessage(content=json.dumps({"tappe": updated, "mezzo": "auto"}),
+                             name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+            ])
+            events = list(agent.stream([], old, 1))
+            self.assertIn({"type": "stops_update", "tappe": updated, "indice_ritorno": expected}, events)
+            if expected is not None:
+                self.assertIn("[Andata]", events[-1]["content"])
+                self.assertIn("[Ritorno]", events[-1]["content"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_new_return_point_is_saved_when_existing_stops_are_calculated(self, search):
+        stops = ["Casa", "Rocca", "Casa"]
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        route = calcola_percorso.invoke({
+            "tappe": [{"luogo": stop} for stop in stops], "mezzo": "auto", "indice_ritorno": 1,
+        })
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        events = list(agent.stream([{"type": "human", "content": "Dividi il percorso a Rocca"}], stops))
+        self.assertIn({"type": "return_point", "indice_ritorno": 1}, events)
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_long_route_labels_return_at_group_boundary(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        stops = [f"Tappa {i}" for i in range(13)]
+        agent = self.make_agent()
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps({"tappe": stops, "mezzo": "auto", "indice_ritorno": 11}),
+                         name="aggiorna_tappe", tool_call_id="1"), {"langgraph_node": "tools"}),
+        ])
+        answer = list(agent.stream([], []))[-1]["content"]
+        self.assertIn("[Andata - tratto 1]", answer)
+        self.assertIn("[Ritorno]", answer)
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_program_generation_error_keeps_route_and_reports_failure(self, search):
+        search.return_value.get_dict.return_value = {"directions": [{"trips": []}]}
+        agent = self.make_agent()
+        agent.model.invoke.return_value = AIMessage(content="https://www.google.com/maps/dir/?inventato=1")
+        route = calcola_percorso.invoke({
+            "tappe": [{"luogo": "A"}, {"luogo": "B"}], "mezzo": "auto",
+        })
+        agent.agent_executor.stream.return_value = iter([
+            (ToolMessage(content=json.dumps(route), name="calcola_percorso", tool_call_id="1"),
+             {"langgraph_node": "tools"}),
+        ])
+        answer = list(agent.stream([{"type": "human", "content": "Mostra programma e percorso"}]))[-1]["content"]
+        self.assertIn("Non è stato possibile preparare il programma", answer)
+        self.assertIn("[Vedi tragitto]", answer)
+        self.assertNotIn("inventato=1", answer)
 
     def test_multiple_tool_results_keep_every_card_and_run_uses_the_same_output(self):
         agent = self.make_agent()

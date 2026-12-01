@@ -12,13 +12,15 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use JsonException;
 use Livewire\Attributes\Locked;
 use App\Support\AgentIdentity;
+use App\Http\Controllers\Api\Internal\ItinerarioController;
 use RuntimeException;
 
 class Chatbot extends Component
@@ -36,11 +38,16 @@ class Chatbot extends Component
     public $isEditingTitle = false;
     public bool $showPrivacyNotice = true;
     public string $responseError = '';
-    public string $stopFeedback = '';
     #[Locked]
     public array $confirmedStops = [];
     #[Locked]
     public ?array $stopProposal = null;
+    #[Locked]
+    public string $chatMode = 'privato';
+    #[Locked]
+    public bool $hasProfessionalProposal = false;
+    #[Locked]
+    public bool $hasReviewProgress = false;
 
     protected $messages = [
         'currentMessage.required' => 'Please enter a message',
@@ -82,7 +89,6 @@ class Chatbot extends Component
     {
         abort_unless($conversation->user_id === auth()->id(), 404);
         $this->responseError = '';
-        $this->stopFeedback = '';
         $this->conversationId = $conversation->id;
         $this->conversationTitle = $conversation->titolo ?? 'Nuova Conversazione';
         $this->chatMessages = [];
@@ -117,67 +123,60 @@ class Chatbot extends Component
                 ->whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
             Message::where('conversation_id', $conversation->id)->delete();
             $conversation->confirmed_stops = null;
+            $conversation->return_stop_index = null;
             $conversation->stop_proposal = null;
+            $conversation->professional_proposal = null;
+            $conversation->review_progress = null;
             $conversation->stop_revision++;
             $conversation->save();
             return $conversation;
         });
         $this->chatMessages = [];
         $this->syncStops($conversation);
-        $this->stopFeedback = '';
         session()->flash('message', 'Chat svuotata!');
-    }
-
-    public function confirmStopProposal(string $id): void
-    {
-        $this->resolveStopProposal($id, true);
-    }
-
-    public function cancelStopProposal(string $id): void
-    {
-        $this->resolveStopProposal($id, false);
-    }
-
-    private function resolveStopProposal(string $id, bool $confirm): void
-    {
-        $result = DB::transaction(function () use ($id, $confirm) {
-            $conversation = Conversation::where('user_id', auth()->id())
-                ->whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
-            $proposal = $conversation->stop_proposal;
-            if (!is_array($proposal) || ($proposal['id'] ?? null) !== $id
-                || ($proposal['base_revision'] ?? null) !== $conversation->stop_revision) {
-                return [$conversation, null];
-            }
-
-            if ($confirm) {
-                $conversation->confirmed_stops = $proposal['tappe'];
-            }
-            $conversation->stop_revision++;
-            $conversation->stop_proposal = null;
-            $conversation->save();
-            $message = $confirm
-                ? 'Ho confermato le tappe della proposta.'
-                : 'Ho annullato la proposta di modifica delle tappe.';
-            Message::create(['conversation_id' => $conversation->id, 'role' => 'human', 'content' => $message]);
-            return [$conversation, $message];
-        });
-
-        [$conversation, $message] = $result;
-        $this->syncStops($conversation);
-        if ($message === null) {
-            $this->stopFeedback = 'Questa proposta non è più attuale. Controlla la proposta mostrata.';
-            return;
-        }
-        $this->stopFeedback = $confirm ? 'Tappe confermate.' : 'Proposta annullata; le tappe confermate restano invariate.';
-        $this->chatMessages[] = ['type' => 'human', 'content' => $message];
-        $this->userPrompt = $message;
-        $this->js('$wire.generateResponse');
     }
 
     private function syncStops(Conversation $conversation): void
     {
         $this->confirmedStops = $conversation->confirmed_stops ?? [];
         $this->stopProposal = $conversation->stop_proposal;
+        $this->chatMode = $conversation->chat_mode ?? 'privato';
+        $this->hasProfessionalProposal = $conversation->professional_proposal !== null;
+        $this->hasReviewProgress = $conversation->review_progress !== null;
+    }
+
+    public function setChatMode(string $mode): void
+    {
+        Validator::make(['mode' => $mode], ['mode' => ['required', Rule::in(['privato', 'professionale'])]])->validate();
+        $conversation = DB::transaction(function () use ($mode) {
+            $current = Conversation::where('user_id', auth()->id())
+                ->whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
+            if ($current->chat_mode !== $mode) {
+                $current->chat_mode = $mode;
+                $current->stop_revision++;
+                $current->save();
+            }
+            return $current;
+        });
+        $this->syncStops($conversation);
+    }
+
+    public function discardReviewProgress(): void
+    {
+        $conversation = DB::transaction(function () {
+            $current = Conversation::where('user_id', auth()->id())
+                ->whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
+            if ($current->chat_mode !== 'professionale' || $current->professional_proposal === null) {
+                throw ValidationException::withMessages(['proposal' => 'Nessuna revisione disponibile.']);
+            }
+            if ($current->review_progress !== null) {
+                $current->review_progress = null;
+                $current->stop_revision++;
+                $current->save();
+            }
+            return $current;
+        });
+        $this->syncStops($conversation);
     }
 
     public function startEditingTitle()
@@ -202,7 +201,6 @@ class Chatbot extends Component
         $this->ownedConversation();
         $this->validate();
         $this->responseError = '';
-        $this->stopFeedback = '';
 
         if (!$this->allowChatRequest(false)) {
             return;
@@ -232,6 +230,11 @@ class Chatbot extends Component
         $conversation = $this->ownedConversation();
         $this->responseError = '';
 
+        if (($conversation->chat_mode ?? 'privato') !== $this->chatMode) {
+            $this->responseError = 'La modalità della chat è cambiata. Ricarica la chat e riprova.';
+            return;
+        }
+
         if (!$this->allowChatRequest(true)) {
             return;
         }
@@ -243,7 +246,11 @@ class Chatbot extends Component
                 ->withHeaders(['X-Agent-Identity' => AgentIdentity::issue(auth()->id())])
                 ->post($fastApiUrl . "/chat/travel-agent/stream", [
                     'messages' => $this->chatMessages,
-                    'confirmed_stops' => $conversation->confirmed_stops ?? [],
+                    'confirmed_stops' => $this->chatMode === 'privato' ? ($conversation->confirmed_stops ?? []) : [],
+                    'return_stop_index' => $this->chatMode === 'privato' ? $conversation->return_stop_index : null,
+                    'mode' => $this->chatMode,
+                    'professional_proposal' => $this->chatMode === 'professionale' ? $conversation->professional_proposal : null,
+                    'review_in_progress' => $this->chatMode === 'professionale' && $conversation->review_progress !== null,
                 ]);
             $response->throw();
 
@@ -251,7 +258,10 @@ class Chatbot extends Component
             $full = '';
             $pending = '';
             $done = false;
-            $proposedStops = null;
+            $updatedStops = null;
+            $returnPointChanged = false;
+            $updatedReturnPoint = null;
+            $professionalProposal = null;
 
             while (!$body->eof()) {
                 $pending .= $body->read(1024);
@@ -268,7 +278,13 @@ class Chatbot extends Component
                     } elseif ($event['type'] === 'replace' && isset($event['content']) && is_string($event['content'])) {
                         $full = $event['content'];
                         $this->stream(to: 'answer', content: $event['content'], replace: true);
-                    } elseif ($event['type'] === 'stop_proposal') {
+                    } elseif ($event['type'] === 'stops_update') {
+                        if ($this->chatMode !== 'privato') {
+                            throw new RuntimeException('Unexpected stop update in professional mode.');
+                        }
+                        if ($updatedStops !== null || $returnPointChanged) {
+                            throw new RuntimeException('Multiple stop updates.');
+                        }
                         $validator = Validator::make($event, [
                             'tappe' => ['present', 'array', 'max:50'],
                             'tappe.*' => ['required', 'string', 'max:200'],
@@ -276,10 +292,70 @@ class Chatbot extends Component
                         if ($validator->fails() || !array_is_list($event['tappe'])) {
                             throw new RuntimeException('Invalid stop proposal.');
                         }
-                        $proposedStops = array_map('trim', $event['tappe']);
-                        if (in_array('', $proposedStops, true)) {
-                            throw new RuntimeException('Invalid stop proposal.');
+                        $updatedStops = array_map('trim', $event['tappe']);
+                        if (in_array('', $updatedStops, true)) {
+                            throw new RuntimeException('Invalid stop update.');
                         }
+                        $updatedReturnPoint = $event['indice_ritorno'] ?? null;
+                        if ($updatedReturnPoint !== null && (!is_int($updatedReturnPoint)
+                            || $updatedReturnPoint <= 0 || $updatedReturnPoint >= count($updatedStops) - 1)) {
+                            throw new RuntimeException('Invalid return point.');
+                        }
+                        $returnPointChanged = true;
+                    } elseif ($event['type'] === 'return_point') {
+                        if ($this->chatMode !== 'privato') {
+                            throw new RuntimeException('Unexpected return point in professional mode.');
+                        }
+                        $point = $event['indice_ritorno'] ?? null;
+                        if ($returnPointChanged || $updatedStops !== null || !is_int($point)
+                            || $point <= 0 || $point >= count($conversation->confirmed_stops ?? []) - 1) {
+                            throw new RuntimeException('Invalid return point.');
+                        }
+                        $updatedReturnPoint = $point;
+                        $returnPointChanged = true;
+                    } elseif ($event['type'] === 'professional_proposal') {
+                        if ($this->chatMode !== 'professionale' || $professionalProposal !== null || $conversation->review_progress !== null) {
+                            throw new RuntimeException('Unexpected professional proposal.');
+                        }
+                        $validator = Validator::make($event, [
+                            'proposal' => ['required', 'array'],
+                            'proposal.titolo' => ['required', 'string', 'max:255'],
+                            'proposal.type' => ['required', Rule::in(['trip', 'wedding'])],
+                            'proposal.data_inizio' => ['required', 'date_format:Y-m-d'],
+                            'proposal.data_fine' => ['required', 'date_format:Y-m-d', 'after_or_equal:proposal.data_inizio'],
+                            'proposal.persone' => ['nullable', 'integer', 'min:1'],
+                            'proposal.valuta' => ['nullable', 'string', 'size:3'],
+                            'proposal.giorni' => ['required', 'array', 'min:1'],
+                            'proposal.giorni.*.numero' => ['required', 'integer', 'min:1'],
+                            'proposal.giorni.*.data' => ['nullable', 'date_format:Y-m-d'],
+                            'proposal.giorni.*.citta' => ['nullable', 'string', 'max:255'],
+                            'proposal.giorni.*.intro' => ['nullable', 'string'],
+                            'proposal.giorni.*.servizi' => ['present', 'array'],
+                            'proposal.giorni.*.servizi.*.tipo' => ['required', Rule::in(ItinerarioController::TIPI_SERVIZIO)],
+                            'proposal.giorni.*.servizi.*.titolo' => ['required', 'string', 'max:255'],
+                            'proposal.giorni.*.servizi.*.opzione' => ['nullable', 'integer', 'min:1'],
+                            'proposal.giorni.*.servizi.*.opzionale' => ['boolean'],
+                            'proposal.giorni.*.servizi.*.descrizione' => ['nullable', 'string'],
+                            'proposal.giorni.*.servizi.*.partecipanti' => ['nullable', 'integer', 'min:1'],
+                            'proposal.giorni.*.servizi.*.durata' => ['nullable', 'string', 'max:50'],
+                            'proposal.giorni.*.servizi.*.notti' => ['nullable', 'integer', 'min:1'],
+                            'proposal.giorni.*.servizi.*.inclusioni' => ['nullable', 'array'],
+                            'proposal.giorni.*.servizi.*.inclusioni.*' => ['string'],
+                            'proposal.giorni.*.servizi.*.esclusioni' => ['nullable', 'array'],
+                            'proposal.giorni.*.servizi.*.esclusioni.*' => ['string'],
+                            'proposal.giorni.*.servizi.*.prezzo_a_persona' => ['nullable', 'numeric', 'min:0'],
+                            'proposal.giorni.*.servizi.*.valuta' => ['nullable', 'string', 'size:3'],
+                            'proposal.giorni.*.servizi.*.fornitore' => ['nullable', 'string', 'max:255'],
+                        ]);
+                        if ($validator->fails() || !array_is_list($event['proposal']['giorni'])) {
+                            throw new RuntimeException('Invalid professional proposal.');
+                        }
+                        foreach ($event['proposal']['giorni'] as $day) {
+                            if (!array_is_list($day['servizi'])) {
+                                throw new RuntimeException('Invalid proposal services.');
+                            }
+                        }
+                        $professionalProposal = $validator->validated()['proposal'];
                     } elseif ($event['type'] === 'done') {
                         $done = true;
                     } else {
@@ -290,26 +366,27 @@ class Chatbot extends Component
             if (!$done || $pending !== '') {
                 throw new RuntimeException('Incomplete chat stream.');
             }
-            $updated = DB::transaction(function () use ($conversation, $proposedStops, $full) {
+            $updated = DB::transaction(function () use ($conversation, $updatedStops, $returnPointChanged, $updatedReturnPoint, $professionalProposal, $full) {
                 $current = Conversation::where('user_id', auth()->id())
                     ->whereKey($conversation->id)->lockForUpdate()->firstOrFail();
                 if ($current->stop_revision !== $conversation->stop_revision) {
                     throw new RuntimeException('Stop state changed during generation.');
                 }
-                if ($proposedStops !== null) {
-                    if ($proposedStops !== ($current->confirmed_stops ?? [])) {
-                        $current->stop_revision++;
-                        $current->stop_proposal = [
-                            'id' => (string) Str::uuid(),
-                            'base_revision' => $current->stop_revision,
-                            'tappe' => $proposedStops,
-                        ];
-                        $current->save();
-                    } elseif ($current->stop_proposal !== null) {
-                        $current->stop_revision++;
+                if (($updatedStops !== null && ($updatedStops !== ($current->confirmed_stops ?? []) || $current->stop_proposal !== null))
+                    || ($returnPointChanged && $updatedReturnPoint !== $current->return_stop_index)
+                    || ($professionalProposal !== null && $professionalProposal !== $current->professional_proposal)) {
+                    $current->stop_revision++;
+                    if ($updatedStops !== null) {
+                        $current->confirmed_stops = $updatedStops;
                         $current->stop_proposal = null;
-                        $current->save();
                     }
+                    if ($returnPointChanged) {
+                        $current->return_stop_index = $updatedReturnPoint;
+                    }
+                    if ($professionalProposal !== null) {
+                        $current->professional_proposal = $professionalProposal;
+                    }
+                    $current->save();
                 }
                 Message::create([
                     'conversation_id' => $current->id,

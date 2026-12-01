@@ -15,6 +15,7 @@ class ItinerarioController extends Controller
     public const TIPI_SERVIZIO = [
         'Private Transfer', 'Private Tour with Vehicle', 'Private Guide Service',
         'Private Transportation Service', 'Group Guide Service', 'Accommodation', 'Assistance', 'Da classificare',
+        'Train Journey', 'Meal', 'Visit', 'Activity',
     ];
 
     public function index(Request $request)

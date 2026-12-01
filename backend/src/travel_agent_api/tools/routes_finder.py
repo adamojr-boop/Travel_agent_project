@@ -5,7 +5,7 @@ from typing import Literal, Optional
 from urllib.parse import urlencode
 
 from langchain_core.tools import tool
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from serpapi import GoogleSearch
 
 
@@ -33,6 +33,16 @@ class RouteInput(BaseModel):
     mezzo: Literal["a_piedi", "auto", "bicicletta", "mezzi_pubblici"] = Field(
         description="Mezzo scelto dall'utente; se non e' noto chiedilo prima di calcolare."
     )
+    indice_ritorno: Optional[int] = Field(
+        default=None,
+        description="Indice a partire da zero della tappa in cui inizia il ritorno, solo se noto.",
+    )
+
+    @model_validator(mode="after")
+    def validate_return_point(self):
+        if self.indice_ritorno is not None and not 0 < self.indice_ritorno < len(self.tappe) - 1:
+            raise ValueError("Il punto di ritorno deve essere una tappa intermedia.")
+        return self
 
 
 MODI = {
@@ -61,12 +71,11 @@ def _maps_url(tappe: list[Tappa], travel_mode: str) -> str:
     return "https://www.google.com/maps/dir/?" + urlencode(params)
 
 
-def _maps_links(tappe: list[Tappa], travel_mode: str) -> list[dict]:
+def _maps_links(tappe: list[Tappa], travel_mode: str, max_legs: int) -> list[dict]:
     links = []
     start = 0
     while start < len(tappe) - 1:
-        # Transit waypoints may not be supported; mobile browsers allow at most three.
-        end = min(start + (1 if travel_mode == "transit" else 4), len(tappe) - 1)
+        end = min(start + max_legs, len(tappe) - 1)
         url = _maps_url(tappe[start:end + 1], travel_mode)
         while len(url) > 2048 and end > start + 1:
             end -= 1
@@ -76,6 +85,40 @@ def _maps_links(tappe: list[Tappa], travel_mode: str) -> list[dict]:
         links.append({"da": tappe[start].luogo, "a": tappe[end].luogo, "url": url})
         start = end
     return links
+
+
+def _route_links(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[int]) -> list[dict]:
+    maps_mode = MODI[mezzo][1]
+    max_legs = 1 if maps_mode == "transit" else 4
+    if indice_ritorno is None:
+        return _maps_links(tappe, maps_mode, max_legs)
+
+    links = []
+    for label, stops in (
+        ("Andata", tappe[:indice_ritorno + 1]),
+        ("Ritorno", tappe[indice_ritorno:]),
+    ):
+        section = _maps_links(stops, maps_mode, max_legs)
+        for index, link in enumerate(section, start=1):
+            link["etichetta"] = label if len(section) == 1 else f"{label} - tratto {index}"
+        links.extend(section)
+    return links
+
+
+def applica_punto_ritorno(percorso: dict, indice_ritorno: int) -> dict:
+    """Ricostruisce solo i link, conservando i dati e gli identificativi calcolati."""
+    tappe = percorso.get("tappe")
+    if tappe is None:
+        tratti = percorso["tratti"]
+        tappe = [{"luogo": tratti[0]["da"]}] + [{"luogo": tratto["a"]} for tratto in tratti]
+    args = RouteInput.model_validate({
+        "tappe": tappe, "mezzo": percorso["mezzo"], "indice_ritorno": indice_ritorno,
+    })
+    return {
+        **percorso,
+        "indice_ritorno": indice_ritorno,
+        "link_maps": _route_links(args.tappe, args.mezzo, indice_ritorno),
+    }
 
 
 def _dettagli(direction: dict) -> list[dict]:
@@ -136,22 +179,26 @@ def formatta_percorsi(percorso: dict) -> str:
     if not percorso["link_maps"]:
         raise ValueError("Il percorso non contiene link.")
     lines.extend(["", "**Link Google Maps:**"])
-    for link in percorso["link_maps"]:
-        lines.append(f"- [Vedi tragitto]({link['url']}): {_markdown_text(link['da'])} → {_markdown_text(link['a'])}")
+    links = percorso["link_maps"]
+    for index, link in enumerate(links, start=1):
+        label = link.get("etichetta") or ("Vedi tragitto" if len(links) == 1 else f"Tratto {index}")
+        lines.append(f"- [{label}]({link['url']}): {_markdown_text(link['da'])} → {_markdown_text(link['a'])}")
+    if len(links) > 1:
+        lines.append("Apri i link nell'ordine indicato, proseguendo dal punto in comune.")
     lines.extend(["", _markdown_text(percorso["nota"])])
     return "\n".join(lines)
 
 
 @tool("calcola_percorso", args_schema=RouteInput)
-def calcola_percorso(tappe: list[Tappa], mezzo: str) -> dict:
+def calcola_percorso(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[int] = None) -> dict:
     """Calcola ogni tratto nell'ordine indicato usando Google Maps tramite SerpApi.
 
     Richiede il mezzo scelto dall'utente e consuma fino a una ricerca per tratto.
     Restituisce tempi indicativi, istruzioni disponibili e link per Google Maps.
     Non verifica orari di apertura, durata delle visite o fattibilita' complessiva.
     """
-    api_mode, maps_mode = MODI[mezzo]
-    links = _maps_links(tappe, maps_mode)
+    api_mode, _ = MODI[mezzo]
+    links = _route_links(tappe, mezzo, indice_ritorno)
     tratti = []
     for partenza, arrivo in zip(tappe, tappe[1:]):
         params = {
@@ -194,6 +241,8 @@ def calcola_percorso(tappe: list[Tappa], mezzo: str) -> dict:
     return {
         "fonte": "Google Maps tramite SerpApi",
         "mezzo": mezzo,
+        "tappe": [tappa.model_dump() for tappa in tappe],
+        "indice_ritorno": indice_ritorno,
         "tratti": tratti,
         "link_maps": links,
         "nota": "Tempi indicativi al momento della ricerca, non includono visite o attese; verificare orari e percorso.",

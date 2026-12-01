@@ -26,11 +26,12 @@ def search_result():
 
 class RoutesFinderTest(unittest.TestCase):
     @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
-    def test_multi_stop_routes_and_mobile_links_preserve_order(self, search):
+    def test_outbound_and_return_links_preserve_order_and_connection(self, search):
         search.return_value.get_dict.return_value = search_result()
         result = calcola_percorso.invoke({
             "tappe": [tappa(i) for i in range(1, 7)],
             "mezzo": "a_piedi",
+            "indice_ritorno": 2,
         })
 
         self.assertEqual(5, search.call_count)
@@ -45,12 +46,29 @@ class RoutesFinderTest(unittest.TestCase):
         self.assertEqual(2, len(result["link_maps"]))
         first = parse_qs(urlparse(result["link_maps"][0]["url"]).query)
         second = parse_qs(urlparse(result["link_maps"][1]["url"]).query)
+        self.assertEqual("Andata", result["link_maps"][0]["etichetta"])
+        self.assertEqual("Ritorno", result["link_maps"][1]["etichetta"])
         self.assertEqual(["Tappa 1, Roma"], first["origin"])
-        self.assertEqual(["Tappa 5, Roma"], first["destination"])
-        self.assertEqual(["Tappa 2, Roma|Tappa 3, Roma|Tappa 4, Roma"], first["waypoints"])
-        self.assertEqual(["place-2|place-3|place-4"], first["waypoint_place_ids"])
-        self.assertEqual(["Tappa 5, Roma"], second["origin"])
+        self.assertEqual(["Tappa 3, Roma"], first["destination"])
+        self.assertEqual(["Tappa 2, Roma"], first["waypoints"])
+        self.assertEqual(["Tappa 3, Roma"], second["origin"])
+        self.assertEqual(["Tappa 4, Roma|Tappa 5, Roma"], second["waypoints"])
         self.assertEqual(["Tappa 6, Roma"], second["destination"])
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_unknown_return_point_and_long_routes_are_neutral_segments(self, search):
+        search.return_value.get_dict.return_value = search_result()
+        for count, expected in [(5, 1), (6, 2), (11, 3), (12, 3)]:
+            with self.subTest(count=count):
+                result = calcola_percorso.invoke({
+                    "tappe": [tappa(i) for i in range(1, count + 1)],
+                    "mezzo": "auto",
+                })
+                self.assertEqual(expected, len(result["link_maps"]))
+                self.assertEqual(f"Tappa {count}, Roma", result["link_maps"][-1]["a"])
+                self.assertTrue(all("etichetta" not in link for link in result["link_maps"]))
+                if expected > 1:
+                    self.assertEqual(result["link_maps"][0]["a"], result["link_maps"][1]["da"])
 
     @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
     def test_transit_links_are_per_leg_and_no_route_is_explicit(self, search):
@@ -104,6 +122,8 @@ class RoutesFinderTest(unittest.TestCase):
             {"tappe": [tappa(1)], "mezzo": "a_piedi"},
             {"tappe": [tappa(1), tappa(2)]},
             {"tappe": [tappa(1), {"luogo": " "}], "mezzo": "a_piedi"},
+            {"tappe": [tappa(1), tappa(2), tappa(3)], "mezzo": "auto", "indice_ritorno": 0},
+            {"tappe": [tappa(1), tappa(2), tappa(3)], "mezzo": "auto", "indice_ritorno": 2},
         ):
             with self.subTest(data=data), self.assertRaises(ValidationError):
                 calcola_percorso.invoke(data)

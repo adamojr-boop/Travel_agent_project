@@ -26,6 +26,7 @@ Route::get('/account/elimina', [AccountController::class, 'show'])->name('accoun
 Route::delete('/account', [AccountController::class, 'destroy'])->middleware('throttle:5,1')->name('account.destroy');
 Route::get('/', fn () => redirect()->route('chat.index'));
 Route::get('/chat/{conversationId?}', Chatbot::class)->name('chat.index');
+Route::get('/chat/{conversationId}/revisione', ItinerariEdit::class)->whereNumber('conversationId')->name('chat.proposal.review');
 
 // Chat actions handled via routes in ChatController
 Route::delete('/chat/{conversationId}', function ($conversationId) {

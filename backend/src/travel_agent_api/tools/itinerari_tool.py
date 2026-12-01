@@ -1,9 +1,11 @@
 import os
+import json
+from datetime import date
 from typing import List, Literal, Optional
 
 import httpx
 from langchain.tools import tool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from travel_agent_api.agent_identity import internal_headers
 
 TipoServizio = Literal[
@@ -14,6 +16,11 @@ TipoServizio = Literal[
     "Group Guide Service",
     "Accommodation",
     "Assistance",
+    "Train Journey",
+    "Meal",
+    "Visit",
+    "Activity",
+    "Da classificare",
 ]
 
 
@@ -70,7 +77,7 @@ class Servizio(BaseModel):
     titolo: str = Field(..., description="Titolo breve in inglese, es. 'Private transfer from Rome FCO Airport to hotel with Assistant'. Per Accommodation: nome dell'hotel.")
     opzione: Optional[int] = Field(None, description="Numero opzione se il servizio e' un'alternativa (Option 1, Option 2).")
     opzionale: bool = Field(False, description="True se il servizio e' opzionale (Optional).")
-    descrizione: Optional[str] = Field(None, description="Descrizione in inglese, tono descrittivo come negli esempi.")
+    descrizione: Optional[str] = Field(None, description="In inglese, solo dettagli comunicati dall'utente o verificati da una fonte; ometti se non disponibili.")
     partecipanti: Optional[int] = None
     durata: Optional[str] = Field(None, description="Es. '4 hours'.")
     notti: Optional[int] = Field(None, description="Solo per Accommodation.")
@@ -85,18 +92,63 @@ class Giorno(BaseModel):
     numero: int
     data: Optional[str] = Field(None, description="YYYY-MM-DD")
     citta: Optional[str] = Field(None, description="Citta' del giorno, in inglese (Rome, Florence, ...).")
-    intro: Optional[str] = Field(None, description="2-3 frasi di benvenuto sulla citta', in inglese.")
+    intro: Optional[str] = Field(None, description="Testo facoltativo in inglese; non inventare servizi, orari o caratteristiche.")
     servizi: List[Servizio] = Field(default_factory=list)
 
 
 class SalvaBozzaInput(BaseModel):
     titolo: str = Field(..., description="Titolo breve, es. 'Rome pre-cruise stay (24 pax)'.")
     type: Literal["trip", "wedding"]
-    data_inizio: Optional[str] = Field(None, description="YYYY-MM-DD")
-    data_fine: Optional[str] = Field(None, description="YYYY-MM-DD")
+    data_inizio: str = Field(..., description="Data di inizio concordata con l'utente, YYYY-MM-DD. Non inventarla.")
+    data_fine: str = Field(..., description="Data di fine concordata con l'utente, YYYY-MM-DD. Non inventarla.")
     persone: Optional[int] = None
     valuta: Optional[str] = Field("USD", description="Valuta dei prezzi, 3 lettere.")
     giorni: List[Giorno]
+
+    @field_validator("data_inizio", "data_fine")
+    @classmethod
+    def data_valida(cls, value: str) -> str:
+        if len(value) != 10 or date.fromisoformat(value).isoformat() != value:
+            raise ValueError("Indica una data valida nel formato YYYY-MM-DD.")
+        return value
+
+    @model_validator(mode="after")
+    def date_in_ordine(self):
+        if self.data_fine < self.data_inizio:
+            raise ValueError("La data di fine non puo' precedere la data di inizio.")
+        return self
+
+
+@tool("prepara_proposta_itinerario", args_schema=SalvaBozzaInput)
+def prepara_proposta_itinerario(
+    titolo: str,
+    type: str,
+    giorni: list,
+    data_inizio: str,
+    data_fine: str,
+    persone: int = None,
+    valuta: str = "USD",
+) -> str:
+    """Prepara una proposta da rivedere. Non genera introduzioni o descrizioni e non salva una bozza."""
+    giorni_proposta = []
+    for giorno in giorni:
+        day = giorno.copy() if isinstance(giorno, dict) else giorno.model_dump()
+        day.pop("intro", None)
+        day["servizi"] = [
+            {key: value for key, value in servizio.items() if key != "descrizione"}
+            for servizio in day["servizi"]
+        ]
+        giorni_proposta.append(day)
+    proposta = {
+        "titolo": titolo,
+        "type": type,
+        "data_inizio": data_inizio,
+        "data_fine": data_fine,
+        "persone": persone,
+        "valuta": valuta,
+        "giorni": giorni_proposta,
+    }
+    return json.dumps(_senza_none(proposta), ensure_ascii=False)
 
 
 @tool("salva_bozza_itinerario", args_schema=SalvaBozzaInput)
@@ -104,8 +156,8 @@ def salva_bozza_itinerario(
     titolo: str,
     type: str,
     giorni: list,
-    data_inizio: str = None,
-    data_fine: str = None,
+    data_inizio: str,
+    data_fine: str,
     persone: int = None,
     valuta: str = "USD",
 ) -> str:

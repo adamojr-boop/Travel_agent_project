@@ -73,6 +73,22 @@ class InternalApiTest extends TestCase
         $this->postJson('/api/internal/itinerari', $dati, $this->headers)->assertStatus(422);
     }
 
+    public function test_store_e_modifica_supportano_categorie_appropriate(): void
+    {
+        $dati = $this->bozza();
+        $dati['giorni'][0]['servizi'] = array_map(fn ($tipo) => [
+            'tipo' => $tipo, 'titolo' => $tipo,
+        ], ['Train Journey', 'Meal', 'Visit', 'Activity', 'Da classificare']);
+        $this->postJson('/api/internal/itinerari', $dati, $this->headers)->assertCreated();
+        $itinerario = Itinerario::where('titolo', $dati['titolo'])->firstOrFail();
+        $this->assertSame(
+            ['Train Journey', 'Meal', 'Visit', 'Activity', 'Da classificare'],
+            $itinerario->giorni->first()->servizi->pluck('tipo')->all()
+        );
+        $this->actingAs($this->user)->get(route('itinerari.edit', $itinerario->id))
+            ->assertOk()->assertSee('Train Journey')->assertSee('Meal')->assertSee('Visit')->assertSee('Activity');
+    }
+
     public function test_filtri_itinerari(): void
     {
         Fornitore::create(['nome' => 'Hotel Roma', 'ambito' => 'Alloggi', 'user_id' => $this->user->id]);

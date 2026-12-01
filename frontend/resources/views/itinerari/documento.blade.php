@@ -2,6 +2,9 @@
     $fmt = fn ($d) => $d?->format('M, j Y');
     $valute = ['USD' => '$', 'EUR' => '€', 'GBP' => '£'];
     $sym = fn ($code) => $valute[$code ?? 'USD'] ?? ($code . ' ');
+    $tripNights = $itinerario->data_inizio && $itinerario->data_fine && $itinerario->data_fine->gte($itinerario->data_inizio)
+        ? (int) $itinerario->data_inizio->diffInDays($itinerario->data_fine)
+        : null;
 @endphp
 <style>
     .doc { font-family: 'DejaVu Sans', sans-serif; color: #333; font-size: 12px; line-height: 1.5; }
@@ -27,24 +30,26 @@
     <h1>Italy</h1>
     <div class="sub">{{ $itinerario->titolo }}@if($itinerario->codice) · {{ $itinerario->codice }}@endif</div>
     <div class="banner">{{ $itinerario->type === 'wedding' ? 'Destination wedding in Italy' : 'Welcome to Italy' }}</div>
+    @if($itinerario->stato === 'bozza')
+        <p><strong>Draft itinerary — services and availability are subject to confirmation.</strong></p>
+    @else
+        <p><strong>Itinerary marked as confirmed — check individual reservations and services.</strong></p>
+    @endif
 
     <table class="grid">
         <tr>
-            <th>Booking reference</th><th>Dates</th><th>Nights / Days</th><th>People</th>
+            <th>Booking reference</th><th>Dates</th><th>Trip nights / days</th><th>People</th>
         </tr>
         <tr>
             <td>{{ $itinerario->codice ?? '—' }}</td>
             <td>@if($itinerario->data_inizio){{ $fmt($itinerario->data_inizio) }} - {{ $fmt($itinerario->data_fine) }}@else — @endif</td>
-            <td>{{ $itinerario->notti ?? '—' }} / {{ $itinerario->durata_giorni }}</td>
+            <td>{{ $tripNights ?? '—' }} / {{ $tripNights !== null ? $tripNights + 1 : '—' }}</td>
             <td>{{ $itinerario->persone ?? '—' }}</td>
         </tr>
     </table>
-
-    <h2>Inclusions</h2>
-    <ul>@foreach(config('itinerario.inclusions') as $t)<li>{{ $t }}</li>@endforeach</ul>
-
-    <h2>Important notes</h2>
-    <ul>@foreach(config('itinerario.important_notes') as $t)<li>{{ $t }}</li>@endforeach</ul>
+    @if($tripNights !== null)
+        <p class="muted">Trip nights describe the itinerary duration, not hotel nights. Accommodation, if any, is described separately in the listed services.</p>
+    @endif
 
     <h2>Italy facts</h2>
     <table class="facts">
@@ -84,10 +89,7 @@
                     </div>
                     <h3>{{ $s->titolo }}</h3>
 
-                    @php
-                        $descrizione = $s->descrizione ?: ($s->tipo === 'Accommodation' ? $s->fornitore?->descrizione : null);
-                    @endphp
-                    @if($descrizione)<p>{{ $descrizione }}</p>@endif
+                    @if($s->descrizione)<p>{{ $s->descrizione }}</p>@endif
 
                     @if($s->partecipanti || $s->durata || $s->notti)
                         <table class="grid" style="width: auto;">
@@ -120,8 +122,9 @@
         </div>
     @endforeach
 
-    <h2 class="pb">Contact us</h2>
-    @if(config('itinerario.contact_email'))<p class="green">{{ config('itinerario.contact_email') }}</p>@endif
-    <p>{{ config('itinerario.contact_text') }}</p>
+    @if(config('itinerario.contact_email'))
+        <h2 class="pb">Contact us</h2>
+        <p class="green">{{ config('itinerario.contact_email') }}</p>
+    @endif
     <p class="muted">Copyright © {{ now()->year }} All Rights Reserved.</p>
 </div>

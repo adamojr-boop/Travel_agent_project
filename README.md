@@ -19,14 +19,40 @@ LangChain e OpenAI.
 - Calcolare tragitti tra tappe tramite SerpApi e creare link Google Maps; se
   il mezzo non è indicato, l'assistente dovrebbe chiederlo prima del calcolo.
   Quando viene calcolato un percorso, una scheda mostra le tappe, i tempi e i
-  link prodotti dallo strumento. Verificare che le tappe corrispondano alla
-  richiesta: tempi e distanze non verificano la fattibilità della giornata.
-- Conservare per ogni chat un elenco di tappe approvate: proposte e modifiche
-  richiedono conferma esplicita, anche per ristoranti e altre soste. Le chat
-  preesistenti non vengono convertite automaticamente in tappe approvate.
-  Svuotare la chat cancella anche tappe e proposte; eliminare l'account cancella
-  le chat associate. La conferma o l'annullamento avvia una nuova risposta,
-  con possibili ulteriori consumi OpenAI e SerpApi.
+  link prodotti dallo strumento. Se il punto di ritorno è noto, mostra link
+  distinti per andata e ritorno; percorsi più lunghi possono richiedere più
+  link. Verificare le tappe in Maps: tempi e distanze non verificano la
+  fattibilità della giornata.
+- Conservare per ogni chat un elenco di tappe aggiornabile con richieste in
+  chat. Il punto di ritorno noto viene conservato insieme alle tappe; nelle chat
+  precedenti potrebbe essere necessario indicarlo nuovamente. Se il mezzo è noto,
+  ogni modifica ricalcola il percorso e può consumare
+  crediti SerpApi per ogni tratto; se il calcolo fallisce, le tappe restano
+  aggiornate e viene mostrato un avviso. Le vecchie proposte non approvate non
+  vengono applicate automaticamente. Svuotare la chat cancella tappe, punto di ritorno e
+  proposte; eliminare l'account cancella le chat associate.
+- Scegliere nella chat la modalità **Privato** (predefinita) o
+  **Professionale**. La prima gestisce le tappe della chat; la seconda prepara
+  itinerari da rivedere e modificare prima di salvare una bozza. Cambiare
+  modalità non cancella la cronologia: per viaggi diversi è preferibile una
+  nuova chat. Le tappe private non vengono trasferite automaticamente alla
+  bozza professionale.
+- In modalità professionale la proposta strutturata è conservata nella chat;
+  scegliere in chat **Rivedi e conferma l'itinerario**, controllare date e servizi e usare
+  **Conferma e salva bozza**. Il pulsante **Torna alla chat** conserva anche
+  modifiche incomplete senza creare la bozza. Finché sono presenti, completarle
+  in revisione o scartarle prima di modificarle con il bot. Se si esce in altro
+  modo senza usare il pulsante, le ultime modifiche possono andare perse.
+  Svuotare la chat elimina la proposta e la revisione in corso.
+  La proposta è generata dall'AI e può contenere errori o servizi non richiesti:
+  l'utente deve verificarla prima di salvarla e prima di inviare il PDF.
+  Le nuove proposte non includono introduzioni dei giorni o descrizioni dei servizi
+  generate automaticamente; questi testi possono essere inseriti nella revisione.
+- Scaricare il PDF di una bozza nella sezione Itinerari. Il documento non
+  aggiunge note o inclusioni generiche e non importa automaticamente le
+  descrizioni dei fornitori. Controllare i servizi e le informazioni salvate
+  prima dell'invio. Il documento distingue le bozze dagli itinerari segnati
+  come confermati e chiarisce che le notti non indicano un hotel incluso.
 - Registrarsi con un codice d'invito: chat, itinerari e fornitori sono associati
   al singolo utente.
 
@@ -95,12 +121,10 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
      la pianificazione, e verificare fonti, pertinenza e consumo dei crediti.
    - [ ] Provare nella chat i percorsi tra tappe, la scelta del mezzo e i link
      Maps, verificando consumi, coerenza e gestione dei tratti non disponibili.
-   - [ ] Verificare in una chat reale la conferma delle tappe, già testata con
-     servizi simulati e migrazione provata su copia MySQL, prima di considerarla
-     pronta. L'AI può non proporre una modifica
-     quando necessario o calcolare un percorso diverso: verificare sempre
-     tappe e risultato. Date, budget e prenotazioni non sono protetti da
-     questa conferma; non viene effettuata alcuna prenotazione.
+   - [ ] Verificare in una chat reale le modifiche dirette alle tappe e il
+     ricalcolo automatico. L'AI può interpretare male la richiesta o non
+     applicare una modifica: verificare sempre tappe e risultato. Date e
+     budget non sono protetti da questa funzione; non effettua prenotazioni.
    - [ ] Chiarire da dove provengono le informazioni e quanti esempi usa
      l'assistente; verificare pertinenza, permessi e dati condivisi.
    - [ ] Distinguere esempi, dati dell'archivio e risultati esterni; rendere

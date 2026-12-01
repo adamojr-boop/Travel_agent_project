@@ -5,9 +5,12 @@ namespace App\Livewire;
 use App\Http\Controllers\Api\Internal\ItinerarioController;
 use App\Models\Fornitore;
 use App\Models\Itinerario;
+use App\Models\Conversation;
 use App\Support\RegioniItinerario;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 class ItinerariEdit extends Component
@@ -23,9 +26,69 @@ class ItinerariEdit extends Component
     public $valuta = 'USD';
 
     public array $giorni = [];
+    #[Locked]
+    public $reviewConversationId = null;
+    #[Locked]
+    public $reviewRevision = null;
+    #[Locked]
+    public array $reviewWarnings = [];
+    #[Locked]
+    public array $reviewInitial = [];
 
-    public function mount($id = null)
+    public function mount($id = null, $conversationId = null)
     {
+        if ($conversationId !== null) {
+            $conversation = Conversation::where('user_id', auth()->id())->findOrFail($conversationId);
+            abort_unless($conversation->chat_mode === 'professionale' && $conversation->professional_proposal !== null, 404);
+            $proposal = $conversation->professional_proposal;
+            $this->reviewConversationId = $conversation->id;
+            $this->reviewRevision = $conversation->stop_revision;
+            $this->titolo = $proposal['titolo'];
+            $this->type = $proposal['type'];
+            $this->data_inizio = $proposal['data_inizio'];
+            $this->data_fine = $proposal['data_fine'];
+            $this->persone = $proposal['persone'] ?? '';
+            $this->valuta = $proposal['valuta'] ?? 'USD';
+            $this->giorni = array_map(function ($g) {
+                return [
+                    'numero' => $g['numero'], 'data' => $g['data'] ?? '', 'citta' => $g['citta'] ?? '',
+                    'intro' => $g['intro'] ?? '',
+                    'servizi' => array_map(function ($s) {
+                        $supplierId = '';
+                        if (!empty($s['fornitore'])) {
+                            $suppliers = Fornitore::where('user_id', auth()->id())->where('nome', $s['fornitore'])->get(['id']);
+                            if ($suppliers->count() === 1) {
+                                $supplierId = $suppliers->first()->id;
+                            } else {
+                                $this->reviewWarnings[] = "Fornitore da verificare: {$s['fornitore']}.";
+                            }
+                        }
+                        return [
+                            'tipo' => $s['tipo'], 'titolo' => $s['titolo'], 'opzione' => $s['opzione'] ?? '',
+                            'opzionale' => $s['opzionale'] ?? false, 'descrizione' => $s['descrizione'] ?? '',
+                            'partecipanti' => $s['partecipanti'] ?? '', 'durata' => $s['durata'] ?? '',
+                            'notti' => $s['notti'] ?? '', 'inclusioni' => implode("\n", $s['inclusioni'] ?? []),
+                            'esclusioni' => implode("\n", $s['esclusioni'] ?? []),
+                            'prezzo_a_persona' => $s['prezzo_a_persona'] ?? '', 'valuta' => $s['valuta'] ?? '',
+                            'fornitore_id' => $supplierId,
+                        ];
+                    }, $g['servizi']),
+                ];
+            }, $proposal['giorni']);
+            if ($conversation->review_progress !== null) {
+                $progress = $conversation->review_progress;
+                $this->titolo = $progress['titolo'];
+                $this->type = $progress['type'];
+                $this->data_inizio = $progress['data_inizio'];
+                $this->data_fine = $progress['data_fine'];
+                $this->persone = $progress['persone'];
+                $this->valuta = $progress['valuta'];
+                $this->giorni = $progress['giorni'];
+                $this->reviewWarnings = $progress['warnings'];
+            }
+            $this->reviewInitial = $this->reviewState();
+            return;
+        }
         if (!$id) {
             $this->giorni = [$this->giornoVuoto(1)];
             return;
@@ -73,7 +136,7 @@ class ItinerariEdit extends Component
     private function servizioVuoto(): array
     {
         return [
-            'tipo' => 'Private Transfer', 'titolo' => '', 'opzione' => '', 'opzionale' => false,
+            'tipo' => 'Da classificare', 'titolo' => '', 'opzione' => '', 'opzionale' => false,
             'descrizione' => '', 'partecipanti' => '', 'durata' => '', 'notti' => '',
             'inclusioni' => '', 'esclusioni' => '', 'prezzo_a_persona' => '', 'valuta' => '', 'fornitore_id' => '',
         ];
@@ -115,14 +178,84 @@ class ItinerariEdit extends Component
         return ($v === '' || $v === null) ? null : $v;
     }
 
+    private function reviewState(): array
+    {
+        return [
+            'titolo' => $this->titolo, 'type' => $this->type,
+            'data_inizio' => $this->data_inizio, 'data_fine' => $this->data_fine,
+            'persone' => $this->persone, 'valuta' => $this->valuta,
+            'giorni' => $this->giorni, 'warnings' => $this->reviewWarnings,
+        ];
+    }
+
+    private function lockedReview(): Conversation
+    {
+        $review = Conversation::where('user_id', auth()->id())
+            ->whereKey($this->reviewConversationId)->lockForUpdate()->firstOrFail();
+        if ($review->chat_mode !== 'professionale' || $review->professional_proposal === null
+            || $review->stop_revision !== $this->reviewRevision) {
+            throw ValidationException::withMessages([
+                'proposal' => 'La proposta è cambiata o è già stata salvata. Torna alla chat e riapri la revisione.',
+            ]);
+        }
+        return $review;
+    }
+
+    public function tornaAllaChat()
+    {
+        abort_if($this->reviewConversationId === null, 404);
+        $this->validate([
+            'titolo' => 'nullable|string|max:255',
+            'type' => 'required|in:trip,wedding',
+            'data_inizio' => 'nullable|string|max:10',
+            'data_fine' => 'nullable|string|max:10',
+            'persone' => 'nullable|integer',
+            'valuta' => 'nullable|string|max:3',
+            'giorni' => 'present|array|max:365',
+            'giorni.*' => 'required|array:numero,data,citta,intro,servizi',
+            'giorni.*.numero' => 'required|integer',
+            'giorni.*.data' => 'nullable|string|max:10',
+            'giorni.*.citta' => 'nullable|string|max:255',
+            'giorni.*.intro' => 'nullable|string|max:10000',
+            'giorni.*.servizi' => 'present|array|max:100',
+            'giorni.*.servizi.*' => 'required|array:tipo,titolo,opzione,opzionale,descrizione,partecipanti,durata,notti,inclusioni,esclusioni,prezzo_a_persona,valuta,fornitore_id',
+            'giorni.*.servizi.*.tipo' => 'nullable|string|max:255',
+            'giorni.*.servizi.*.titolo' => 'nullable|string|max:255',
+            'giorni.*.servizi.*.opzione' => 'nullable|integer',
+            'giorni.*.servizi.*.opzionale' => 'boolean',
+            'giorni.*.servizi.*.descrizione' => 'nullable|string|max:10000',
+            'giorni.*.servizi.*.partecipanti' => 'nullable|integer',
+            'giorni.*.servizi.*.durata' => 'nullable|string|max:50',
+            'giorni.*.servizi.*.notti' => 'nullable|integer',
+            'giorni.*.servizi.*.inclusioni' => 'nullable|string|max:10000',
+            'giorni.*.servizi.*.esclusioni' => 'nullable|string|max:10000',
+            'giorni.*.servizi.*.prezzo_a_persona' => 'nullable|numeric',
+            'giorni.*.servizi.*.valuta' => 'nullable|string|max:3',
+            'giorni.*.servizi.*.fornitore_id' => ['nullable', Rule::exists('fornitori', 'id')->where('user_id', auth()->id())],
+        ]);
+        if (!array_is_list($this->giorni) || collect($this->giorni)->contains(fn ($day) => !array_is_list($day['servizi']))) {
+            throw ValidationException::withMessages(['giorni' => 'Controlla i giorni e i servizi della revisione.']);
+        }
+        DB::transaction(function () {
+            $review = $this->lockedReview();
+            $state = $this->reviewState();
+            if ($state !== $this->reviewInitial) {
+                $review->review_progress = $state;
+                $review->stop_revision++;
+                $review->save();
+            }
+        });
+        return redirect()->route('chat.index', $this->reviewConversationId);
+    }
+
     public function save()
     {
         $this->validate([
             'type' => 'required|in:trip,wedding',
             'stato' => 'required|in:bozza,confermato',
             'titolo' => 'required|string|max:255',
-            'data_inizio' => 'nullable|date',
-            'data_fine' => 'nullable|date|after_or_equal:data_inizio',
+            'data_inizio' => ($this->reviewConversationId ? 'required' : 'nullable') . '|date',
+            'data_fine' => ($this->reviewConversationId ? 'required' : 'nullable') . '|date|after_or_equal:data_inizio',
             'persone' => 'nullable|integer|min:1',
             'valuta' => 'required|string|size:3',
             'giorni' => 'required|array|min:1',
@@ -134,10 +267,14 @@ class ItinerariEdit extends Component
         ]);
 
         $it = DB::transaction(function () {
+            $review = null;
+            if ($this->reviewConversationId !== null) {
+                $review = $this->lockedReview();
+            }
             $n = count($this->giorni);
             $dati = [
                 'type' => $this->type,
-                'stato' => $this->stato,
+                'stato' => $review ? 'bozza' : $this->stato,
                 'titolo' => $this->titolo,
                 'data_inizio' => $this->nullo($this->data_inizio),
                 'data_fine' => $this->nullo($this->data_fine),
@@ -147,7 +284,7 @@ class ItinerariEdit extends Component
                 'notti' => max($n - 1, 0),
             ];
 
-            $it = $this->itinerarioId
+            $it = !$review && $this->itinerarioId
                 ? tap(Itinerario::where('user_id', auth()->id())->findOrFail($this->itinerarioId))->update($dati)
                 : Itinerario::create($dati + ['prezzo' => 0, 'user_id' => auth()->id()]);
 
@@ -186,6 +323,12 @@ class ItinerariEdit extends Component
             );
             RegioniItinerario::sincronizza($it);
 
+            if ($review) {
+                $review->professional_proposal = null;
+                $review->review_progress = null;
+                $review->stop_revision++;
+                $review->save();
+            }
             return $it;
         });
 

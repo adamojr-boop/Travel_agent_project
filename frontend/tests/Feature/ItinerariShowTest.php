@@ -45,6 +45,89 @@ class ItinerariShowTest extends TestCase
         $this->assertDatabaseMissing('itinerari', ['id' => $itinerario->id]);
     }
 
+    public function test_documento_non_promette_inclusioni_generiche_ma_mostra_quelle_del_servizio(): void
+    {
+        $user = User::factory()->create();
+        $itinerario = Itinerario::create([
+            'titolo' => 'Viaggio di prova', 'type' => 'trip', 'stato' => 'bozza', 'user_id' => $user->id,
+        ]);
+        $giorno = $itinerario->giorni()->create(['numero' => 1]);
+        $giorno->servizi()->create([
+            'tipo' => 'Private Guide Service', 'titolo' => 'Visita guidata',
+            'ordine' => 1, 'inclusioni' => ['Biglietto incluso'],
+        ]);
+        $this->actingAs($user);
+        $this->get(route('itinerari.show', $itinerario->id))
+            ->assertOk()
+            ->assertSee('Biglietto incluso')
+            ->assertDontSee('Daily breakfast in all hotel Accommodations.')
+            ->assertDontSee('Complimentary Wi-Fi.');
+        $pdf = $this->get(route('itinerari.pdf', $itinerario->id));
+        $pdf->assertOk();
+        $this->assertStringStartsWith('%PDF-', $pdf->getContent());
+    }
+
+    public function test_documento_distingue_bozza_e_confermato_e_chiarisce_le_notti(): void
+    {
+        $user = User::factory()->create();
+        $itinerario = Itinerario::create([
+            'titolo' => 'Roma', 'type' => 'trip', 'stato' => 'bozza', 'user_id' => $user->id,
+            'data_inizio' => '2027-04-15', 'data_fine' => '2027-04-17',
+            'notti' => 0, 'durata_giorni' => 1,
+        ]);
+        $this->actingAs($user);
+        $this->get(route('itinerari.show', $itinerario->id))->assertOk()
+            ->assertSee('Draft itinerary')
+            ->assertSee('Trip nights / days')
+            ->assertSee('2 / 3')
+            ->assertSee('not hotel nights');
+        $itinerario->update(['stato' => 'confermato']);
+        $this->get(route('itinerari.show', $itinerario->id))->assertOk()
+            ->assertSee('Itinerary marked as confirmed')
+            ->assertSee('check individual reservations')
+            ->assertDontSee('Draft itinerary');
+        $this->get(route('itinerari.pdf', $itinerario->id))->assertOk();
+    }
+
+    public function test_documento_non_indovina_la_durata_se_mancano_le_date(): void
+    {
+        $user = User::factory()->create();
+        $itinerario = Itinerario::create([
+            'titolo' => 'Roma', 'type' => 'trip', 'stato' => 'bozza', 'user_id' => $user->id,
+            'notti' => 2, 'durata_giorni' => 3, 'data_inizio' => '2027-04-15',
+        ]);
+        $this->actingAs($user)->get(route('itinerari.show', $itinerario->id))
+            ->assertOk()
+            ->assertSee('— / —')
+            ->assertDontSee('not hotel nights');
+    }
+
+    public function test_documento_non_aggiunge_note_promesse_o_descrizioni_fornitore(): void
+    {
+        $user = User::factory()->create();
+        $fornitore = Fornitore::create([
+            'nome' => 'Hotel Roma', 'ambito' => 'Alloggi', 'user_id' => $user->id,
+            'descrizione' => 'Servizio non concordato',
+        ]);
+        $itinerario = Itinerario::create([
+            'titolo' => 'Viaggio di prova', 'type' => 'trip', 'stato' => 'bozza', 'user_id' => $user->id,
+        ]);
+        $giorno = $itinerario->giorni()->create(['numero' => 1]);
+        $giorno->servizi()->create([
+            'tipo' => 'Accommodation', 'titolo' => 'Hotel Roma', 'ordine' => 1, 'fornitore_id' => $fornitore->id,
+        ]);
+        $giorno->servizi()->create([
+            'tipo' => 'Meal', 'titolo' => 'Pranzo', 'ordine' => 2, 'descrizione' => 'Descrizione concordata',
+        ]);
+        $this->actingAs($user)->get(route('itinerari.show', $itinerario->id))
+            ->assertOk()
+            ->assertSee('Descrizione concordata')
+            ->assertDontSee('Servizio non concordato')
+            ->assertDontSee('Important notes')
+            ->assertDontSee('dedicated Support team')
+            ->assertDontSee('Your private transfer can accommodate');
+    }
+
     public function test_lista_paginata_filtri_e_cancellazione_rispettano_l_utente(): void
     {
         $user = User::factory()->create();

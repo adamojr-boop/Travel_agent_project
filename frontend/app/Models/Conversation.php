@@ -12,7 +12,10 @@ class Conversation extends Model
     protected $casts = [
         'confirmed_stops' => 'array',
         'stop_proposal' => 'array',
+        'professional_proposal' => 'array',
+        'review_progress' => 'array',
         'stop_revision' => 'integer',
+        'return_stop_index' => 'integer',
     ];
 
     public function messages(): HasMany

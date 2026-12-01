@@ -1,12 +1,31 @@
 @php $in = 'background-color: #ffffff; border-color: var(--lilac-ash); color: var(--text-dark);'; @endphp
 <div class="container py-4">
-    <form wire:submit="save" class="card ragsy-card p-4 shadow-sm d-flex flex-column gap-4">
+    <form
+        @if($reviewConversationId)
+            x-data="{ reviewDirty: false, reviewLeaving: false }"
+            x-on:input="reviewDirty = true"
+            x-on:change="reviewDirty = true"
+            x-on:beforeunload.window="if (reviewDirty && !reviewLeaving) { $event.preventDefault(); $event.returnValue = ''; }"
+            x-on:submit.prevent="reviewLeaving = true; $wire.save().finally(() => reviewLeaving = false)"
+        @else
+            wire:submit="save"
+        @endif
+        class="card ragsy-card p-4 shadow-sm d-flex flex-column gap-4">
 
         <div class="d-flex justify-content-between align-items-center pb-3 border-bottom" style="border-color: var(--lilac-ash) !important;">
-            <h2 class="h3 mb-0" style="color: var(--text-dark);">{{ $itinerarioId ? 'Modifica itinerario' : 'Nuovo itinerario' }}</h2>
-            <a href="{{ $itinerarioId ? route('itinerari.show', $itinerarioId) : route('itinerari.index') }}" class="btn btn-outline-secondary btn-sm px-3">Annulla</a>
+            <h2 class="h3 mb-0" style="color: var(--text-dark);">{{ $reviewConversationId ? 'Rivedi la proposta' : ($itinerarioId ? 'Modifica itinerario' : 'Nuovo itinerario') }}</h2>
+            @if($reviewConversationId)
+                <button type="button" x-on:click="reviewLeaving = true; $wire.tornaAllaChat().finally(() => reviewLeaving = false)" wire:loading.attr="disabled" wire:target="tornaAllaChat,save" class="btn btn-outline-secondary btn-sm px-3">Torna alla chat</button>
+            @else
+                <a href="{{ $itinerarioId ? route('itinerari.show', $itinerarioId) : route('itinerari.index') }}" class="btn btn-outline-secondary btn-sm px-3">Annulla</a>
+            @endif
         </div>
 
+        @if($reviewConversationId)
+            <div class="alert alert-info mb-0">Controlla date, servizi e descrizioni: l'AI può aggiungere dettagli non verificati. «Torna alla chat» conserva le modifiche anche incomplete senza salvare la bozza. Usa questo pulsante prima di uscire.</div>
+            <div class="alert alert-info mb-0">Le nuove proposte non includono testi di benvenuto o descrizioni automatiche: puoi aggiungerli qui.</div>
+            @foreach($reviewWarnings as $warning)<div class="alert alert-warning mb-0">{{ $warning }}</div>@endforeach
+        @endif
         @if ($errors->any())
             <div class="alert alert-danger mb-0">Controlla i campi evidenziati: {{ $errors->first() }}</div>
         @endif
@@ -24,13 +43,13 @@
                     <option value="wedding">Wedding</option>
                 </select>
             </div>
-            <div class="col-md-2">
+            @if(!$reviewConversationId)<div class="col-md-2">
                 <label class="form-label fw-bold">Stato</label>
                 <select wire:model="stato" class="form-select" style="{{ $in }}">
                     <option value="bozza">Bozza</option>
                     <option value="confermato">Confermato</option>
                 </select>
-            </div>
+            </div>@endif
             <div class="col-md-3">
                 <label class="form-label fw-bold">Data inizio</label>
                 <input wire:model="data_inizio" type="date" class="form-control" style="{{ $in }}">
@@ -54,7 +73,7 @@
             <div class="p-3 rounded-3" wire:key="giorno-{{ $i }}" style="background-color: var(--lavender-veil); border: 1px solid var(--lilac-ash);">
                 <div class="d-flex justify-content-between align-items-center mb-3">
                     <h5 class="mb-0 fw-bold">{{ $g['data'] ?: 'Data da definire' }} (giorno {{ $g['numero'] }})</h5>
-                    <button type="button" wire:click="rimuoviGiorno({{ $i }})" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> Rimuovi giorno</button>
+                    <button type="button" wire:click="rimuoviGiorno({{ $i }})" @if($reviewConversationId) x-on:click="reviewDirty = true" @endif class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> Rimuovi giorno</button>
                 </div>
                 <div class="row g-2 mb-3">
                     <div class="col-md-3">
@@ -147,22 +166,22 @@
                             </div>
                         </div>
                         <div class="text-end mt-2">
-                            <button type="button" wire:click="rimuoviServizio({{ $i }}, {{ $j }})" class="btn btn-link btn-sm text-danger"><i class="bi bi-x-circle"></i> Rimuovi servizio</button>
+                            <button type="button" wire:click="rimuoviServizio({{ $i }}, {{ $j }})" @if($reviewConversationId) x-on:click="reviewDirty = true" @endif class="btn btn-link btn-sm text-danger"><i class="bi bi-x-circle"></i> Rimuovi servizio</button>
                         </div>
                     </div>
                 @endforeach
 
-                <button type="button" wire:click="aggiungiServizio({{ $i }})" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle"></i> Aggiungi servizio</button>
+                <button type="button" wire:click="aggiungiServizio({{ $i }})" @if($reviewConversationId) x-on:click="reviewDirty = true" @endif class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle"></i> Aggiungi servizio</button>
             </div>
         @endforeach
 
         <div>
-            <button type="button" wire:click="aggiungiGiorno" class="btn btn-outline-secondary"><i class="bi bi-plus-circle"></i> Aggiungi giorno</button>
+            <button type="button" wire:click="aggiungiGiorno" @if($reviewConversationId) x-on:click="reviewDirty = true" @endif class="btn btn-outline-secondary"><i class="bi bi-plus-circle"></i> Aggiungi giorno</button>
         </div>
 
         <div class="d-flex justify-content-end gap-2 pt-3 border-top" style="border-color: var(--lilac-ash) !important;">
             <button type="submit" class="btn px-4 text-white fw-bold" style="background-color: var(--text-dark);">
-                <i class="bi bi-check-lg"></i> Salva
+                <i class="bi bi-check-lg"></i> {{ $reviewConversationId ? 'Conferma e salva bozza' : 'Salva' }}
             </button>
         </div>
     </form>

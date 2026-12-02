@@ -407,7 +407,7 @@ class ChatHistoryTest extends TestCase
             ->assertSet('chatMode', 'professionale')
             ->call('setChatMode', 'privato')
             ->assertSet('chatMode', 'privato')
-            ->assertSee('Tappe salvate');
+            ->assertDontSee('Tappe salvate');
     }
 
     public function test_modalita_non_valida_o_manomessa_non_viene_accettata(): void

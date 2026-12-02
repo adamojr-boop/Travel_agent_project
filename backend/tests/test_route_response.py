@@ -55,7 +55,10 @@ class RouteResponseTest(unittest.TestCase):
         personal_tools = {tool.name for tool in personal.tools}
         professional_tools = {tool.name for tool in professional.tools}
         self.assertIn("aggiorna_tappe", personal_tools)
-        self.assertNotIn("salva_bozza_itinerario", personal_tools)
+        self.assertNotIn("prepara_proposta_itinerario", personal_tools)
+        for name in ("cerca_fornitori", "cerca_itinerari", "leggi_itinerario"):
+            self.assertNotIn(name, personal_tools)
+            self.assertIn(name, professional_tools)
         self.assertNotIn("salva_bozza_itinerario", professional_tools)
         self.assertIn("prepara_proposta_itinerario", professional_tools)
         self.assertNotIn("aggiorna_tappe", professional_tools)
@@ -249,6 +252,19 @@ class RouteResponseTest(unittest.TestCase):
         self.assertEqual(["Rocca"], back["origin"])
         self.assertEqual(["Cisterna"], back["destination"])
         self.assertEqual(["Pane Amaro|Ariccia"], back["waypoints"])
+
+    def test_pet_friendly_label_is_removed_when_no_result_confirms_animals(self):
+        agent = self.make_agent()
+        for status, expected in (("non verificato", False), ("menzionati nei dati", True)):
+            agent.agent_executor.stream.return_value = iter([
+                (ToolMessage(content='{"risultati": [{"animali": "%s"}]}' % status, name="cerca_luoghi",
+                             tool_call_id="1"), {}),
+                (AIMessage(content="Alloggi Pet-Friendly"), {"langgraph_node": "agent"}),
+            ])
+            events = list(agent.stream([]))
+            self.assertEqual(expected, events[-1]["type"] == "chunk")
+            if not expected:
+                self.assertNotIn("Pet-Friendly", events[-1]["content"])
 
     def test_unverified_route_link_is_replaced_and_regular_text_is_preserved(self):
         agent = self.make_agent()

@@ -46,7 +46,7 @@ class PlacesFinderTest(unittest.TestCase):
     def test_exact_place_and_no_results_are_handled(self, search):
         search.return_value.get_dict.return_value = {"place_results": {"title": "Museo"}}
         result = cerca_luoghi.invoke({"query": "Museo Roma"})
-        self.assertEqual([{"title": "Museo"}], result["risultati"])
+        self.assertEqual([{"title": "Museo", "animali": "non verificato"}], result["risultati"])
 
         for response in (
             {"local_results": []},
@@ -54,6 +54,18 @@ class PlacesFinderTest(unittest.TestCase):
         ):
             search.return_value.get_dict.return_value = response
             self.assertEqual([], cerca_luoghi.invoke({"query": "Museo Roma"})["risultati"])
+
+    @patch("travel_agent_api.tools.places_finder.GoogleSearch")
+    def test_pet_status_is_verified_only_from_result_data(self, search):
+        search.return_value.get_dict.return_value = {"local_results": [
+            {"title": "A", "description": "B&B accogliente"},
+            {"title": "B", "extensions": [{"pets": ["Animali ammessi"]}]},
+            {"title": "C", "description": "No pets allowed"},
+        ]}
+
+        statuses = [p["animali"] for p in cerca_luoghi.invoke({"query": "B&B pet friendly"})["risultati"]]
+
+        self.assertEqual(["non verificato", "menzionati nei dati", "possibili restrizioni"], statuses)
 
     @patch("travel_agent_api.tools.places_finder.GoogleSearch")
     def test_errors_and_invalid_responses_are_not_reported_as_empty_results(self, search):

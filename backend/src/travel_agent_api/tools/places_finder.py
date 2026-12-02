@@ -1,4 +1,5 @@
 import os
+import re
 from urllib.parse import urlencode
 
 from langchain_core.tools import tool
@@ -17,6 +18,32 @@ class PlacesInput(BaseModel):
     @classmethod
     def strip_query(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+
+PET_PATTERN = re.compile(r"\b(pets?|dogs?|animali|cani|cane)\b", re.IGNORECASE)
+NO_PET_PATTERN = re.compile(r"\b(no pets?|pets? not allowed|non ammess\w*|vietat\w*|no dogs?)\b", re.IGNORECASE)
+
+
+def _testi(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _testi(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _testi(item)
+
+
+def _stato_animali(place: dict) -> str:
+    """Indica se i dati del luogo parlano di animali; senza menzioni non e' verificato."""
+    text = " ".join(
+        t for key in ("description", "extensions", "amenities", "service_options", "snippet")
+        for t in _testi(place.get(key))
+    )
+    if not PET_PATTERN.search(text):
+        return "non verificato"
+    return "possibili restrizioni" if NO_PET_PATTERN.search(text) else "menzionati nei dati"
 
 
 @tool("cerca_luoghi", args_schema=PlacesInput)
@@ -56,6 +83,7 @@ def cerca_luoghi(query: str) -> dict:
     results = []
     for place in places:
         result = {field: place[field] for field in fields if place.get(field) is not None}
+        result["animali"] = _stato_animali(place)
         if isinstance(place.get("title"), str) and isinstance(place.get("place_id"), str):
             params = urlencode({"api": 1, "query": place["title"], "query_place_id": place["place_id"]})
             result["maps_url"] = f"https://www.google.com/maps/search/?{params}"

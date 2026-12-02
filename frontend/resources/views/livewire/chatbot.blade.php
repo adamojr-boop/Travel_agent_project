@@ -50,16 +50,6 @@
     <div class="alert alert-danger small mb-0" role="alert">{{ $responseError }}</div>
     @endif
 
-    @if($chatMode === 'privato' && count($confirmedStops))
-    <details class="chat-stops">
-        <summary><i class="bi bi-geo-alt me-1" aria-hidden="true"></i> Tappe salvate ({{ count($confirmedStops) }})</summary>
-        <ol>
-            @foreach($confirmedStops as $stop)
-                <li>{{ $stop }}</li>
-            @endforeach
-        </ol>
-    </details>
-    @endif
     @if($chatMode === 'privato' && $stopProposal)
     <details class="chat-stops">
         <summary>Proposta precedente non applicata</summary>

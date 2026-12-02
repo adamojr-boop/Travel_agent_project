@@ -25,6 +25,78 @@ def search_result():
 
 
 class RoutesFinderTest(unittest.TestCase):
+    def test_ampersand_is_not_html_escaped_in_route_card(self):
+        from travel_agent_api.tools.routes_finder import formatta_percorsi
+
+        card = formatta_percorsi({
+            "fonte": "Google Maps", "mezzo": "auto", "nota": "n",
+            "tratti": [{"da": "Roma", "a": "B&B Casa", "stato": "nessun percorso trovato"}],
+            "link_maps": [{"da": "Roma", "a": "B&B Casa", "url": "https://maps.example/x"}],
+        })
+
+        self.assertIn("B&B Casa", card)
+        self.assertNotIn("&amp;", card)
+
+    @patch("travel_agent_api.tools.stop_order.GoogleSearch")
+    def test_stops_are_ordered_geographically_keeping_the_start(self, search):
+        points = {"Roma": (41.9, 12.5), "Lecce": (40.35, 18.17), "Foggia": (41.46, 15.54), "Bari": (41.12, 16.87)}
+        search.side_effect = lambda params: type("S", (), {
+            "timeout": 0,
+            "get_dict": lambda self: {"local_results": [{"gps_coordinates": dict(zip(
+                ("latitude", "longitude"), points[params["q"]]))}]},
+        })()
+        from travel_agent_api.tools.stop_order import ordina_tappe
+
+        result = ordina_tappe.invoke({"tappe": ["Roma", "Lecce", "Foggia", "Bari"]})
+
+        self.assertEqual(["Roma", "Foggia", "Bari", "Lecce"], result["tappe"])
+        self.assertTrue(result["riordinate"])
+
+    @patch("travel_agent_api.tools.stop_order.GoogleSearch")
+    def test_unlocatable_stops_keep_original_order(self, search):
+        search.return_value.get_dict.return_value = {}
+        from travel_agent_api.tools.stop_order import ordina_tappe
+
+        result = ordina_tappe.invoke({"tappe": ["Roma", "B", "A"]})
+
+        self.assertEqual(["Roma", "B", "A"], result["tappe"])
+        self.assertFalse(result["riordinate"])
+
+    def test_added_stop_goes_in_geographic_position_of_the_right_leg(self):
+        from travel_agent_api.tools.stop_order import inserisci_tappa
+
+        points = {
+            "Roma": (41.9, 12.5), "Gargano": (41.8, 15.9), "Ugento": (39.9, 18.15),
+            "Ostuni": (40.8, 17.6), "Pollino": (39.9, 16.3),
+        }
+        stops = ["Roma", "Gargano", "Ugento", "Roma"]
+
+        outbound = inserisci_tappa(stops, 2, "Ostuni", "andata", points.get)
+        self.assertEqual(["Roma", "Gargano", "Ostuni", "Ugento", "Roma"], outbound["tappe"])
+        self.assertEqual(3, outbound["indice_ritorno"])
+
+        back = inserisci_tappa(stops, 2, "Pollino", "ritorno", points.get)
+        self.assertEqual(["Roma", "Gargano", "Ugento", "Pollino", "Roma"], back["tappe"])
+        self.assertEqual(2, back["indice_ritorno"])
+
+        self.assertIn("errore", inserisci_tappa(stops, 2, "Gargano", "andata", points.get))
+        self.assertIn("errore", inserisci_tappa(["Roma", "Parco Nazionale del Gargano", "Roma"], 1, "Parco del Gargano", "andata", points.get))
+        self.assertIn("errore", inserisci_tappa(["Roma", "Gargano"], None, "Pollino", "ritorno", points.get))
+
+    def test_return_from_last_stop_goes_back_to_start(self):
+        from travel_agent_api.tools.stop_proposal import aggiorna_tappe
+
+        duplicated = aggiorna_tappe.invoke({
+            "tappe": ["Roma", "A", "B", "C", "A", "B", "Roma"], "indice_ritorno": 3,
+        })
+        self.assertEqual(["Roma", "A", "B", "C", "Roma"], duplicated["tappe"])
+        self.assertEqual(3, duplicated["indice_ritorno"])
+
+        result = aggiorna_tappe.invoke({"tappe": ["Roma", "Bari", "Lecce"], "indice_ritorno": 2})
+
+        self.assertEqual(["Roma", "Bari", "Lecce", "Roma"], result["tappe"])
+        self.assertEqual(2, result["indice_ritorno"])
+
     @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
     def test_outbound_and_return_links_preserve_order_and_connection(self, search):
         search.return_value.get_dict.return_value = search_result()
@@ -109,6 +181,21 @@ class RoutesFinderTest(unittest.TestCase):
         self.assertEqual(tappe[-1]["luogo"], result["link_maps"][1]["a"])
 
     @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
+    def test_missing_leg_is_retried_with_resolved_place_ids(self, search):
+        search.return_value.get_dict.side_effect = [
+            {"error": "Google hasn't returned any results for this query."},
+            {"local_results": [{"data_id": "id-parco"}]},
+            {"local_results": [{"data_id": "id-roma"}]},
+            search_result(),
+        ]
+        result = calcola_percorso.invoke({
+            "tappe": [{"luogo": "Parco X"}, {"luogo": "Roma"}], "mezzo": "auto",
+        })
+        self.assertEqual("trovato", result["tratti"][0]["stato"])
+        retry = search.call_args_list[3].args[0]
+        self.assertEqual(("id-parco", "id-roma"), (retry["start_data_id"], retry["end_data_id"]))
+
+    @patch("travel_agent_api.tools.routes_finder.GoogleSearch")
     def test_no_results_error_is_distinct_from_provider_failure(self, search):
         search.return_value.get_dict.return_value = {
             "error": "Google hasn't returned any results for this query."
@@ -123,7 +210,7 @@ class RoutesFinderTest(unittest.TestCase):
             {"tappe": [tappa(1), tappa(2)]},
             {"tappe": [tappa(1), {"luogo": " "}], "mezzo": "a_piedi"},
             {"tappe": [tappa(1), tappa(2), tappa(3)], "mezzo": "auto", "indice_ritorno": 0},
-            {"tappe": [tappa(1), tappa(2), tappa(3)], "mezzo": "auto", "indice_ritorno": 2},
+            {"tappe": [tappa(1), tappa(2), tappa(3)], "mezzo": "auto", "indice_ritorno": 3},
         ):
             with self.subTest(data=data), self.assertRaises(ValidationError):
                 calcola_percorso.invoke(data)

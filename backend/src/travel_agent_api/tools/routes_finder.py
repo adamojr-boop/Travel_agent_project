@@ -1,6 +1,5 @@
 import os
 import re
-from html import escape
 from typing import Literal, Optional
 from urllib.parse import urlencode
 
@@ -37,6 +36,16 @@ class RouteInput(BaseModel):
         default=None,
         description="Indice a partire da zero della tappa in cui inizia il ritorno, solo se noto.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def close_loop_on_last_stop(cls, data):
+        # Un ritorno dall'ultima tappa significa tornare alla partenza.
+        if isinstance(data, dict) and isinstance(data.get("tappe"), list):
+            tappe, point = data["tappe"], data.get("indice_ritorno")
+            if len(tappe) >= 2 and isinstance(point, int) and point == len(tappe) - 1:
+                data = {**data, "tappe": [*tappe, tappe[0]]}
+        return data
 
     @model_validator(mode="after")
     def validate_return_point(self):
@@ -144,7 +153,7 @@ def _dettagli(direction: dict) -> list[dict]:
 
 def _markdown_text(value: str) -> str:
     text = " ".join(str(value).split())
-    return re.sub(r"([\\`*_{}\[\]()#+.!>~-])", r"\\\1", escape(text, quote=False))
+    return re.sub(r"([\\`*_{}\[\]()#+.!>~-])", r"\\\1", text)
 
 
 def formatta_percorsi(percorso: dict) -> str:
@@ -189,6 +198,26 @@ def formatta_percorsi(percorso: dict) -> str:
     return "\n".join(lines)
 
 
+def _risolvi_data_id(luogo: str) -> Optional[str]:
+    """Cerca il luogo su Google Maps e restituisce il data_id del primo risultato, se c'e'."""
+    try:
+        search = GoogleSearch({
+            "api_key": os.getenv("SERPAPI_API_KEY"),
+            "engine": "google_maps",
+            "type": "search",
+            "hl": "it",
+            "q": luogo,
+        })
+        search.timeout = 20
+        response = search.get_dict()
+    except Exception:
+        return None
+    places = response.get("local_results") or ([response["place_results"]] if response.get("place_results") else [])
+    first = places[0] if isinstance(places, list) and places and isinstance(places[0], dict) else {}
+    data_id = first.get("data_id")
+    return data_id if isinstance(data_id, str) and data_id else None
+
+
 @tool("calcola_percorso", args_schema=RouteInput)
 def calcola_percorso(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[int] = None) -> dict:
     """Calcola ogni tratto nell'ordine indicato usando Google Maps tramite SerpApi.
@@ -200,7 +229,9 @@ def calcola_percorso(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[in
     api_mode, _ = MODI[mezzo]
     links = _route_links(tappe, mezzo, indice_ritorno)
     tratti = []
-    for partenza, arrivo in zip(tappe, tappe[1:]):
+    risolti: dict[str, Optional[str]] = {}
+
+    def richiedi(partenza_id, arrivo_id, partenza, arrivo):
         params = {
             "api_key": os.getenv("SERPAPI_API_KEY"),
             "engine": "google_maps_directions",
@@ -208,11 +239,28 @@ def calcola_percorso(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[in
             "distance_unit": "0",
             "travel_mode": api_mode,
         }
-        params["start_data_id" if partenza.data_id else "start_addr"] = partenza.data_id or partenza.luogo
-        params["end_data_id" if arrivo.data_id else "end_addr"] = arrivo.data_id or arrivo.luogo
+        params["start_data_id" if partenza_id else "start_addr"] = partenza_id or partenza.luogo
+        params["end_data_id" if arrivo_id else "end_addr"] = arrivo_id or arrivo.luogo
         search = GoogleSearch(params)
         search.timeout = 20
-        response = search.get_dict()
+        return search.get_dict()
+
+    def senza_risultati(response):
+        return (
+            response.get("error") == "Google hasn't returned any results for this query."
+            or (isinstance(response.get("directions"), list) and not response["directions"])
+        )
+
+    for partenza, arrivo in zip(tappe, tappe[1:]):
+        response = richiedi(partenza.data_id, arrivo.data_id, partenza, arrivo)
+        if senza_risultati(response) and not (partenza.data_id and arrivo.data_id):
+            # Parchi e aree estese spesso non sono risolti dal solo nome: si cerca un punto preciso.
+            ids = [
+                tappa.data_id or risolti.setdefault(tappa.luogo, _risolvi_data_id(tappa.luogo))
+                for tappa in (partenza, arrivo)
+            ]
+            if ids[0] and ids[1]:
+                response = richiedi(ids[0], ids[1], partenza, arrivo)
         if response.get("error") == "Google hasn't returned any results for this query.":
             tratti.append({"da": partenza.luogo, "a": arrivo.luogo, "stato": "nessun percorso trovato"})
             continue

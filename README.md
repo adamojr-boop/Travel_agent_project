@@ -55,11 +55,11 @@ possono essere inviati ai servizi esterni.
 
 ### Chat privata
 
-![Percorso nella chat privata](docs/screenshots/Chat-privata.png)
+![Percorso nella chat privata](docs/screenshots/chat-privata.png)
 
 ### Itinerario professionale
 
-![Modifica di un itinerario professionale](docs/screenshots/Itinerario-professionale.png)
+![Modifica di un itinerario professionale](docs/screenshots/itinerario-professionale.png)
 
 ## Cosa permette di fare
 

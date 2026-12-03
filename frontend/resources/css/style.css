@@ -469,6 +469,12 @@ body {
     flex-direction: row-reverse;
 }
 
+.chat-box .chat-message.received > :not(.chat-message-avatar) {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 .chat-box .chat-message.received p {
     margin-bottom: 0;
 }

@@ -9,6 +9,19 @@ proposte da controllare prima di condividerle.
 L'AI può commettere errori e l'app non effettua prenotazioni: luoghi, prezzi,
 disponibilità, orari e servizi vanno sempre verificati.
 
+## Indice
+
+- [A chi è rivolta](#a-chi-è-rivolta)
+- [Come funziona](#come-funziona)
+- [Schermate](#schermate)
+- [Cosa permette di fare](#cosa-permette-di-fare)
+- [Scaletta di lavoro](#scaletta-di-lavoro)
+- [Organizzazione](#organizzazione)
+- [Installazione locale](#installazione-locale)
+  - [Misurazione dei consumi](#misurazione-dei-consumi)
+- [Avvio in sviluppo](#avvio-in-sviluppo)
+- [Uso responsabile e sicurezza](#uso-responsabile-e-sicurezza)
+
 ## A chi è rivolta
 
 - **Viaggiatori e persone che organizzano gite:** per esplorare idee, gestire
@@ -37,6 +50,16 @@ L'interfaccia usa Laravel e Livewire; il backend FastAPI usa LangChain e
 OpenAI. SerpApi fornisce risultati di ricerca Google per luoghi, voli, hotel
 e percorsi. La cronologia e i dati necessari alla risposta
 possono essere inviati ai servizi esterni.
+
+## Schermate
+
+### Chat privata
+
+![Percorso nella chat privata](docs/screenshots/chat-privata.png)
+
+### Itinerario professionale
+
+![Modifica di un itinerario professionale](docs/screenshots/itinerario-professionale.png)
 
 ## Cosa permette di fare
 

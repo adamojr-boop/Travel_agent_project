@@ -457,6 +457,53 @@ class ChatHistoryTest extends TestCase
         $this->assertDatabaseMissing('messages', ['conversation_id' => $conversation->id, 'role' => 'ai']);
     }
 
+    public function test_primo_percorso_calcolato_viene_salvato_e_inviato_alla_richiesta_successiva(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        Http::fakeSequence()
+            ->push(json_encode(['type' => 'stops_update', 'tappe' => ['Roma', 'Vieste', 'Roma'], 'indice_ritorno' => 1])."\n"
+                ."{\"type\":\"replace\",\"content\":\"Percorso calcolato\"}\n{\"type\":\"done\"}\n")
+            ->push("{\"type\":\"replace\",\"content\":\"Risposta\"}\n{\"type\":\"done\"}\n");
+
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Calcola il percorso')->call('ask')->call('generateResponse')
+            ->assertSet('responseError', '');
+        $this->assertSame(['Roma', 'Vieste', 'Roma'], $conversation->fresh()->confirmed_stops);
+        $this->assertSame(1, $conversation->fresh()->return_stop_index);
+        $chat->set('currentMessage', 'Aggiungi Roma Termini')->call('ask')->call('generateResponse')
+            ->assertSet('responseError', '');
+        Http::assertSent(fn ($request) => $request['confirmed_stops'] === ['Roma', 'Vieste', 'Roma']
+            && $request['return_stop_index'] === 1);
+    }
+
+    public function test_punto_di_ritorno_scelto_viene_salvato_e_inviato_al_bot(): void
+    {
+        $user = User::factory()->create();
+        $this->actingAs($user);
+        $conversation = Conversation::create(['titolo' => 'Viaggio', 'user_id' => $user->id]);
+        $conversation->confirmed_stops = ['Roma', 'Vieste', 'Peschici', 'Roma'];
+        $conversation->save();
+        $answer = "Punto di ritorno confermato: Vieste.\n\n[Andata](https://www.google.com/maps/dir/?api=1)";
+        Http::fakeSequence()
+            ->push("{\"type\":\"return_point\",\"indice_ritorno\":1}\n"
+                .json_encode(['type' => 'replace', 'content' => $answer])."\n{\"type\":\"done\"}\n")
+            ->push("{\"type\":\"replace\",\"content\":\"Percorso\"}\n{\"type\":\"done\"}\n");
+
+        $chat = Livewire::test(Chatbot::class, ['conversationId' => $conversation->id])
+            ->set('currentMessage', 'Vieste')->call('ask')->call('generateResponse')
+            ->assertSet('responseError', '');
+        $this->assertSame(1, $conversation->fresh()->return_stop_index);
+        $this->assertDatabaseHas('messages', [
+            'conversation_id' => $conversation->id, 'role' => 'ai', 'content' => $answer,
+        ]);
+        $chat->set('currentMessage', 'Ricalcola il percorso')->call('ask')->call('generateResponse')
+            ->assertSet('responseError', '');
+        Http::assertSent(fn ($request) => $request['confirmed_stops'] === ['Roma', 'Vieste', 'Peschici', 'Roma']
+            && $request['return_stop_index'] === 1);
+    }
+
     public function test_punto_di_ritorno_viene_salvato_inviato_e_aggiornato_con_le_tappe(): void
     {
         $user = User::factory()->create();

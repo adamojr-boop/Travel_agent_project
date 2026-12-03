@@ -83,6 +83,67 @@ class RoutesFinderTest(unittest.TestCase):
         self.assertIn("errore", inserisci_tappa(["Roma", "Parco Nazionale del Gargano", "Roma"], 1, "Parco del Gargano", "andata", points.get))
         self.assertIn("errore", inserisci_tappa(["Roma", "Gargano"], None, "Pollino", "ritorno", points.get))
 
+    def test_nearby_or_similarly_named_places_are_not_treated_as_duplicates(self):
+        from travel_agent_api.tools.stop_order import inserisci_tappa
+
+        points = {
+            "Roma": (41.9, 12.5),
+            "Parco del Gargano": (41.8, 15.9),
+            "B&B Gargano": (41.8001, 15.9001),
+            "Roma Termini": (41.901, 12.501),
+        }
+        stops = ["Roma", "Parco del Gargano", "Roma"]
+        for place in ("B&B Gargano", "Roma Termini"):
+            with self.subTest(place=place):
+                result = inserisci_tappa(stops, 1, place, "andata", points.get)
+                self.assertIn(place, result["tappe"])
+
+    def test_geographic_estimate_is_not_presented_as_road_detour(self):
+        from travel_agent_api.tools.stop_order import inserisci_tappa
+
+        points = {"Roma": (41.9, 12.5), "Ugento": (39.9, 18.15), "Pollino": (39.9, 16.3)}
+        result = inserisci_tappa(["Roma", "Ugento", "Roma"], 1, "Pollino", "ritorno", points.get)
+        self.assertIn("linea d'aria", result["nota"])
+        self.assertIn("non", result["nota"])
+        self.assertIn("stradale", result["nota"])
+
+    def test_similar_park_names_are_reported_as_possible_duplicates(self):
+        from travel_agent_api.tools.stop_order import inserisci_tappa
+
+        result = inserisci_tappa(["Roma", "Parco del Gargano", "Roma"], 1,
+                                 "Parco Nazionale del Gargano", "andata")
+        self.assertIn("potrebbe", result["errore"])
+        self.assertIn("Parco del Gargano", result["errore"])
+        self.assertNotIn("tappe", result)
+
+    def test_appending_to_an_open_route_does_not_claim_a_detour(self):
+        from travel_agent_api.tools.stop_order import inserisci_tappa
+
+        points = {"Roma": (41.9, 12.5), "Bari": (41.1, 16.9), "Lecce": (40.4, 18.2)}
+        result = inserisci_tappa(["Roma", "Bari"], None, "Lecce", "andata", points.get)
+        self.assertEqual(["Roma", "Bari", "Lecce"], result["tappe"])
+        self.assertIsNone(result["deviazione_km"])
+        self.assertIn("prolunga", result["nota"])
+
+    def test_links_for_many_saved_stops_preserve_all_segments_and_transport(self):
+        from travel_agent_api.tools.routes_finder import link_tappe_salvate
+
+        stops = [f"Tappa {index}" for index in range(15)]
+        links = link_tappe_salvate(stops, "mezzi_pubblici", 8)
+        self.assertEqual(14, len(links))
+        self.assertEqual(stops, [links[0]["da"]] + [link["a"] for link in links])
+        self.assertTrue(all(parse_qs(urlparse(link["url"]).query)["travelmode"] == ["transit"] for link in links))
+        self.assertTrue(all(link["etichetta"].startswith("Andata") for link in links[:8]))
+        self.assertTrue(all(link["etichetta"].startswith("Ritorno") for link in links[8:]))
+
+    def test_maximum_stops_are_reported_before_geocoding(self):
+        from travel_agent_api.tools.stop_order import inserisci_tappa
+
+        stops = [f"Tappa {index}" for index in range(50)]
+        result = inserisci_tappa(stops, None, "Nuovo luogo", "andata",
+                                 lambda _: self.fail("Unexpected geocoding"))
+        self.assertIn("50 tappe", result["errore"])
+
     def test_return_from_last_stop_goes_back_to_start(self):
         from travel_agent_api.tools.stop_proposal import aggiorna_tappe
 

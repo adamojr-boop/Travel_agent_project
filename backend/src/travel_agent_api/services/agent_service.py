@@ -16,7 +16,8 @@ from travel_agent_api.tools.flights_finder import flights_finder
 from travel_agent_api.tools.hotels_finder import hotels_finder
 from travel_agent_api.tools.places_finder import cerca_luoghi
 from travel_agent_api.tools.routes_finder import (
-    RouteInput, applica_punto_ritorno, calcola_percorso, formatta_percorsi,
+    RouteInput, applica_punto_ritorno, calcola_percorso, formatta_link_maps,
+    formatta_percorsi, link_tappe_salvate,
 )
 from travel_agent_api.tools.stop_order import crea_aggiungi_tappa, ordina_tappe
 from travel_agent_api.tools.stop_proposal import aggiorna_tappe, StopUpdateInput
@@ -36,6 +37,88 @@ UNVERIFIED_ROUTE_URL = (
     r"|maps\.google\.[a-z.]+/(?:maps/)?dir(?:/|\?|$)|maps\.app\.goo\.gl/)"
     r"[^\s<>()\"']*"
 )
+
+
+def _simple_return_point(stops: list[str] | None) -> int | None:
+    if stops and len(stops) == 3:
+        start, middle, end = (stop.strip().casefold() for stop in stops)
+        if start == end and middle != start:
+            return 1
+    return None
+
+
+RETURN_QUESTION = "Dove inizia il ritorno?"
+RETURN_TRANSPORT_QUESTION = "Per aggiornare i link, indica il mezzo di trasporto."
+
+
+def _needs_return_confirmation(stops: list[str] | None, return_point: int | None) -> bool:
+    return bool(
+        stops and len(stops) > 3 and return_point is None
+        and stops[0].strip().casefold() == stops[-1].strip().casefold()
+    )
+
+
+def _return_question(stops: list[str]) -> str:
+    return (
+        f"{RETURN_QUESTION}\n\n1. {stops[-3]}\n2. {stops[-2]}\n\n"
+        "Rispondi con il nome o il numero, oppure indica un'altra tappa del percorso. "
+        "Dopo la scelta aggiornerò i link se conosco il mezzo."
+    )
+
+
+def _route_card_mode(text: str) -> str | None:
+    modes = re.findall(
+        r"(?m)^### Percorso calcolato\r?\nFonte: [^\r\n]*\r?\n"
+        r"Mezzo: (auto|a piedi|bicicletta|mezzi pubblici)[ \t]*\r?$",
+        text,
+    )
+    return modes[0].replace(" ", "_") if modes and len(set(modes)) == 1 else None
+
+
+def _transport_choice(answer: str) -> str | None:
+    text = answer.strip().casefold().rstrip(".! ")
+    text = re.sub(r"(?:,\s*|\s+)grazie$", "", text)
+    modes = {
+        "auto": "auto", "in auto": "auto", "macchina": "auto", "in macchina": "auto",
+        "a piedi": "a_piedi", "bicicletta": "bicicletta", "in bicicletta": "bicicletta",
+        "bici": "bicicletta", "in bici": "bicicletta",
+        "mezzi pubblici": "mezzi_pubblici", "con i mezzi pubblici": "mezzi_pubblici",
+        "in mezzi pubblici": "mezzi_pubblici",
+    }
+    return modes.get(text)
+
+
+def _updated_links(stops: list[str], mode: str, choice: int) -> str:
+    try:
+        links = link_tappe_salvate(stops, mode, choice)
+        return (
+            formatta_link_maps(links)
+            + "\n\nLink aggiornati senza ricalcolare distanze e tempi; verifica il percorso in Maps."
+        )
+    except ValueError as exc:
+        logger.warning("Aggiornamento dei link non riuscito (%s).", type(exc).__name__)
+        return "Non è stato possibile aggiornare i link: riprova il calcolo del percorso."
+
+
+def _return_choice(answer: str, stops: list[str]) -> int | None:
+    text = answer.strip().casefold().rstrip(".! ")
+    text = re.sub(r"(?:,\s*|\s+)grazie$", "", text)
+    if re.fullmatch(r"(?:opzione\s+)?1|(?:la\s+)?prima", text):
+        return len(stops) - 3
+    if re.fullmatch(r"(?:opzione\s+)?2|(?:la\s+)?seconda", text):
+        return len(stops) - 2
+    matches = [
+        index for index, stop in enumerate(stops[1:-1], start=1)
+        if re.fullmatch(
+            r"(?:(?:il\s+)?ritorno\s+(?:(?:inizia|parte|comincia)\s+)?(?:da|a)\s+|"
+            r"(?:da|a|scelgo|preferisco)\s+)?"
+            + re.escape(stop.strip().casefold()),
+            text,
+        )
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 FLIGHTS_OUTPUT = """
 format: markdown 
 ## Miglior Opzione 
@@ -142,12 +225,68 @@ class Agent:
     def stream(
         self, messages: list, confirmed_stops: list[str] | None = None,
         return_stop_index: int | None = None, professional_proposal: dict | None = None,
+        *, save_initial_route: bool = True,
     ):
         """Genera eventi di testo; i percorsi sono mostrati dai dati dello strumento."""
         if self.mode == "professionale":
             confirmed_stops = None
             return_stop_index = None
+        stored_return_stop_index = return_stop_index
+        if (
+            self.mode == "privato" and confirmed_stops and return_stop_index is not None
+            and len(messages) >= 2 and isinstance(messages[-2], dict) and isinstance(messages[-1], dict)
+            and messages[-2].get("type", messages[-2].get("role")) in ("ai", "assistant")
+            and messages[-1].get("type", messages[-1].get("role")) in ("human", "user")
+            and isinstance(messages[-2].get("content"), str)
+            and RETURN_TRANSPORT_QUESTION in messages[-2]["content"]
+            and isinstance(messages[-1].get("content"), str)
+        ):
+            mode = _transport_choice(messages[-1]["content"])
+            if mode is not None:
+                yield {"type": "replace", "content": _updated_links(confirmed_stops, mode, return_stop_index)}
+                return
+        if (
+            self.mode == "privato" and confirmed_stops is not None
+            and _needs_return_confirmation(confirmed_stops, return_stop_index)
+            and len(messages) >= 2 and isinstance(messages[-2], dict) and isinstance(messages[-1], dict)
+            and messages[-2].get("type", messages[-2].get("role")) in ("ai", "assistant")
+            and messages[-1].get("type", messages[-1].get("role")) in ("human", "user")
+            and isinstance(messages[-2].get("content"), str)
+            and RETURN_QUESTION in messages[-2]["content"]
+            and isinstance(messages[-1].get("content"), str)
+        ):
+            choice = _return_choice(messages[-1]["content"], confirmed_stops)
+            if choice is not None:
+                mode = _route_card_mode(messages[-2]["content"])
+                notice = f"Punto di ritorno confermato: {confirmed_stops[choice]}."
+                if mode is None:
+                    notice += " " + RETURN_TRANSPORT_QUESTION
+                else:
+                    notice += "\n\n" + _updated_links(confirmed_stops, mode, choice)
+                yield {"type": "return_point", "indice_ritorno": choice}
+                yield {"type": "replace", "content": notice}
+                return
+            answer = messages[-1]["content"]
+            mentions_stop = any(
+                re.search(r"(?<!\w)" + re.escape(stop.strip()) + r"(?!\w)", answer, re.IGNORECASE)
+                for stop in confirmed_stops[1:-1]
+            )
+            changes_route = re.search(
+                r"\b(?:aggiung\w*|inserisc\w*|rimuov\w*|togli\w*|sostitui\w*|cambi\w*)\b",
+                answer, re.IGNORECASE,
+            )
+            if not changes_route and (
+                mentions_stop or re.search(r"\b(?:ritorno|opzion\w*|scegli\w*)\b", answer, re.IGNORECASE)
+            ):
+                yield {
+                    "type": "replace",
+                    "content": "Non ho capito quale tappa hai scelto; il punto di ritorno non è stato modificato.\n\n"
+                               + _return_question(confirmed_stops),
+                }
+                return
         if self.mode == "privato":
+            if return_stop_index is None:
+                return_stop_index = _simple_return_point(confirmed_stops)
             self._saved_stops = (list(confirmed_stops or []), return_stop_index)
         conversation_history = self._build_history(messages, confirmed_stops, return_stop_index, professional_proposal)
         animal_statuses = []
@@ -155,7 +294,7 @@ class Agent:
         other_tool_used = False
         proposal_created = False
         program_stops = []
-        pending_return_point = return_stop_index
+        pending_return_point = stored_return_stop_index
         text = ""
         last_message = messages[-1] if messages else {}
         last_text = last_message.get("content", "") if isinstance(last_message, dict) else ""
@@ -188,6 +327,19 @@ class Agent:
             wants_saved_route and return_stop_index is not None
             and not re.search(r"\b(?:andata|ritorno|divid\w*)\b", last_text, re.IGNORECASE)
         )
+        addition_request = re.sub(
+            r"\b(?:senza|non)\s+(?:modificare|cambiare|spostare|rimuovere|togliere|"
+            r"eliminare|riordinare|invertire)\b",
+            "", last_text, flags=re.IGNORECASE,
+        ) if isinstance(last_text, str) else ""
+        addition_only = bool(
+            isinstance(last_text, str)
+            and re.search(r"\b(?:aggiung\w*|inserisc\w*|inserire|aggiungere)\b", addition_request, re.IGNORECASE)
+            and not re.search(
+                r"\b(?:rimuov\w*|tog\w*|elimin\w*|sostitui\w*|cambi\w*|modific\w*|"
+                r"riordin\w*|spost\w*|invert\w*)\b", addition_request, re.IGNORECASE,
+            )
+        )
         for chunk, meta in self.agent_executor.stream(
             {"messages": conversation_history}, stream_mode="messages"
         ):
@@ -210,18 +362,28 @@ class Agent:
                     logger.warning("Il percorso calcolato non corrisponde alle tappe salvate.")
                     continue
                 route_stops = [tratti[0]["da"]] + [tratto["a"] for tratto in tratti] if tratti else []
+                if (
+                    self.mode == "privato" and (not confirmed_stops or route_stops == confirmed_stops)
+                    and _needs_return_confirmation(route_stops, stored_return_stop_index)
+                    and result.get("indice_ritorno") is not None
+                ):
+                    result = applica_punto_ritorno(result, None)
+                if self.mode == "privato" and not confirmed_stops and result.get("indice_ritorno") is None:
+                    point = _simple_return_point(route_stops)
+                    if point is not None:
+                        result = applica_punto_ritorno(result, point)
                 if program_stops and route_stops and program_stops[-1] == route_stops[0]:
                     program_stops.extend(route_stops[1:])
                 else:
                     program_stops.extend(route_stops)
                 if route_stops == confirmed_stops:
-                    point = return_stop_index if preserve_return_point else result.get("indice_ritorno")
+                    point = return_stop_index if return_stop_index is not None else result.get("indice_ritorno")
                     if point is None:
                         point = return_stop_index
                     if point is not None:
                         result = applica_punto_ritorno(result, point)
                         if point != pending_return_point:
-                            if pending_return_point != return_stop_index:
+                            if pending_return_point != stored_return_stop_index:
                                 raise RuntimeError("Punti di ritorno contraddittori nella stessa risposta.")
                             yield {"type": "return_point", "indice_ritorno": point}
                             pending_return_point = point
@@ -238,7 +400,10 @@ class Agent:
                 if chunk.name == "aggiungi_tappa":
                     added = json.loads(chunk.content)
                     if added.get("errore"):
-                        yield {"type": "replace", "content": added["errore"]}
+                        notice = added["errore"]
+                        if confirmed_stops and _needs_return_confirmation(confirmed_stops, stored_return_stop_index):
+                            notice += "\n\n" + _return_question(confirmed_stops)
+                        yield {"type": "replace", "content": notice}
                         return
                     add_note = added.get("nota")
                 update = StopUpdateInput.model_validate_json(chunk.content)
@@ -250,12 +415,36 @@ class Agent:
                     }
                     return
                 point = return_stop_index if preserve_return_point else update.indice_ritorno
+                if _needs_return_confirmation(update.tappe, stored_return_stop_index):
+                    point = None
+                if point is None and not confirmed_stops:
+                    point = _simple_return_point(update.tappe)
                 if point is None and return_stop_index is not None and confirmed_stops:
                     previous_point = confirmed_stops[return_stop_index]
                     if confirmed_stops.count(previous_point) == 1 and update.tappe.count(previous_point) == 1:
                         candidate = update.tappe.index(previous_point)
                         if 0 < candidate < len(update.tappe) - 1:
                             point = candidate
+                if addition_only and confirmed_stops and chunk.name == "aggiorna_tappe":
+                    remaining = iter(update.tappe)
+                    preserves_stops = all(any(stop == candidate for candidate in remaining) for stop in confirmed_stops)
+                    closed = len(confirmed_stops) > 1 and confirmed_stops[0] == confirmed_stops[-1]
+                    preserves_endpoints = (
+                        bool(update.tappe) and update.tappe[0] == confirmed_stops[0]
+                        and (not closed or update.tappe[-1] == confirmed_stops[-1])
+                    )
+                    preserves_return = (
+                        return_stop_index is None
+                        or (point is not None and update.tappe[point] == confirmed_stops[return_stop_index])
+                    )
+                    if not (preserves_stops and preserves_endpoints and preserves_return):
+                        logger.warning("Una richiesta di aggiunta ha modificato le tappe esistenti.")
+                        yield {
+                            "type": "replace",
+                            "content": "Non sono riuscito ad aggiungere la tappa senza cambiare il percorso. "
+                                       "Le tappe restano invariate: riprova specificando dove aggiungerla.",
+                        }
+                        return
                 yield {"type": "stops_update", "tappe": update.tappe, "indice_ritorno": point}
                 if update.tappe == (confirmed_stops or []):
                     notice = "" if wants_saved_route else "Le tappe sono già aggiornate."
@@ -290,6 +479,8 @@ class Agent:
                         notice += " Non è stato possibile aggiornare il percorso: riprova il calcolo."
                 if wants_program:
                     notice = self._with_program(conversation_history, update.tappe, notice)
+                if _needs_return_confirmation(update.tappe, point):
+                    notice += "\n\n" + _return_question(update.tappe)
                 yield {"type": "replace", "content": notice}
                 return
             elif meta.get("langgraph_node") == "agent" and isinstance(chunk.content, str) and chunk.content:
@@ -315,14 +506,18 @@ class Agent:
                 if len(calls) == 1 and calls[0]["name"] == "calcola_percorso":
                     args = RouteInput.model_validate(calls[0]["args"])
                     if [stop.luogo for stop in args.tappe] == confirmed_stops:
-                        if preserve_return_point or (args.indice_ritorno is None and return_stop_index is not None):
+                        if return_stop_index is not None:
                             args.indice_ritorno = return_stop_index
+                        if _needs_return_confirmation(confirmed_stops, stored_return_stop_index):
+                            args.indice_ritorno = None
                         result = calcola_percorso.invoke(args.model_dump())
-                        if args.indice_ritorno is not None and args.indice_ritorno != return_stop_index:
+                        if args.indice_ritorno is not None and args.indice_ritorno != stored_return_stop_index:
                             yield {"type": "return_point", "indice_ritorno": args.indice_ritorno}
                         card = formatta_percorsi(result)
                         if wants_program:
                             card = self._with_program(conversation_history, confirmed_stops, card)
+                        if confirmed_stops and _needs_return_confirmation(confirmed_stops, stored_return_stop_index):
+                            card += "\n\n" + _return_question(confirmed_stops)
                         yield {"type": "replace", "content": card}
                         return
                 yield {
@@ -393,13 +588,41 @@ class Agent:
                 "type": "replace",
                 "content": "\n\n".join(filter(None, [text.strip(), "\n\n---\n\n".join(route_cards)])),
             }
-        elif wants_program:
-            yield {
-                "type": "replace",
-                "content": self._with_program(
-                    conversation_history, program_stops, "\n\n---\n\n".join(route_cards),
-                ),
-            }
+        else:
+            card = "\n\n---\n\n".join(route_cards)
+            save_first = (
+                save_initial_route and not confirmed_stops and len(route_cards) == 1
+                and not re.search(
+                    r"\b(?:senza\s+(?:salvare|registrare|memorizzare)|"
+                    r"non\s+(?:salvare|registrare|memorizzare)|"
+                    r"(?:senza|non)\s+(?:modificare|cambiare|aggiornare)\s+"
+                    r"(?:le\s+)?tappe)\b",
+                    route_request_text, re.IGNORECASE,
+                )
+            )
+            ask_saved_return = (
+                bool(confirmed_stops) and len(route_cards) == 1 and program_stops == confirmed_stops
+                and _needs_return_confirmation(confirmed_stops, stored_return_stop_index)
+            )
+            if save_first:
+                update = StopUpdateInput.model_validate({
+                    "tappe": program_stops, "indice_ritorno": result.get("indice_ritorno"),
+                })
+                if update.tappe == program_stops:
+                    yield {"type": "stops_update", "tappe": update.tappe, "indice_ritorno": update.indice_ritorno}
+                    card += "\n\nTappe salvate nella chat: puoi chiedere di modificarle."
+                    if _needs_return_confirmation(update.tappe, update.indice_ritorno):
+                        card += "\n\n" + _return_question(update.tappe)
+                else:
+                    card += "\n\nLe tappe non sono state salvate: verifica il percorso e indica quali mantenere."
+            elif not confirmed_stops and len(route_cards) > 1:
+                card += "\n\nLe tappe non sono state salvate: indica quale percorso vuoi mantenere."
+            elif ask_saved_return and confirmed_stops:
+                card += "\n\n" + _return_question(confirmed_stops)
+            if wants_program:
+                card = self._with_program(conversation_history, program_stops, card)
+            if save_first or (not confirmed_stops and len(route_cards) > 1) or ask_saved_return or wants_program:
+                yield {"type": "replace", "content": card}
 
     def _with_program(self, history: list, stops: list[str], card: str) -> str:
         instructions = {
@@ -479,13 +702,14 @@ class Agent:
             nella zona pertinente e riporta solo i risultati trovati; se non puoi
             verificare un requisito (ad esempio animali ammessi) dillo chiaramente.
             Per aggiungere UNA tappa a un percorso gia' salvato (andata o ritorno) usa
-            `aggiungi_tappa` con il tratto: l'app la inserisce nel punto geografico
-            giusto e calcola la deviazione; non riscrivere l'elenco e non usare
-            `aggiorna_tappe` per questo. Se la nota indica una deviazione notevole,
-            avvisane l'utente. Per piu' tappe chiama `aggiungi_tappa` una volta per tappa.
+            `aggiungi_tappa` con il tratto: l'app sceglie una posizione indicativa
+            usando distanze in linea d'aria, non la deviazione stradale; non riscrivere
+            l'elenco e non usare `aggiorna_tappe` per questo. Per piu' tappe usa
+            `aggiorna_tappe` con l'elenco completo, conservando le tappe esistenti.
             Per le tappe di ritorno scegli parchi o luoghi realmente tra l'ultima tappa
             dell'andata e la partenza, non vicino alla partenza.
-            Non dichiarare una modifica riuscita senza aver usato `aggiorna_tappe`.
+            Non dichiarare una modifica riuscita senza aver usato `aggiorna_tappe`
+            o `aggiungi_tappa`.
         """ if self.mode == "privato" else f"""
             MODALITA' PROFESSIONALE:
             La cronologia puo' contenere richieste precedenti di altro tipo: usa le
@@ -638,7 +862,7 @@ class Agent:
 
     def run(self, messages: list, confirmed_stops: list[str] | None = None, return_stop_index: int | None = None):
         response = ""
-        for event in self.stream(messages, confirmed_stops, return_stop_index):
+        for event in self.stream(messages, confirmed_stops, return_stop_index, save_initial_route=False):
             if event["type"] == "replace":
                 response = event["content"]
             elif event["type"] == "chunk":

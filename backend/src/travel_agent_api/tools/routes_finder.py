@@ -114,7 +114,14 @@ def _route_links(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[int]) 
     return links
 
 
-def applica_punto_ritorno(percorso: dict, indice_ritorno: int) -> dict:
+def link_tappe_salvate(tappe: list[str], mezzo: str, indice_ritorno: int) -> list[dict]:
+    """Genera link per le tappe salvate senza ricalcolare i tragitti."""
+    if mezzo not in MODI or not 0 < indice_ritorno < len(tappe) - 1:
+        raise ValueError("Mezzo o punto di ritorno non validi.")
+    return _route_links([Tappa(luogo=luogo) for luogo in tappe], mezzo, indice_ritorno)
+
+
+def applica_punto_ritorno(percorso: dict, indice_ritorno: int | None) -> dict:
     """Ricostruisce solo i link, conservando i dati e gli identificativi calcolati."""
     tappe = percorso.get("tappe")
     if tappe is None:
@@ -156,6 +163,18 @@ def _markdown_text(value: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+.!>~-])", r"\\\1", text)
 
 
+def formatta_link_maps(links: list[dict]) -> str:
+    if not links:
+        raise ValueError("Il percorso non contiene link.")
+    lines = ["**Link Google Maps:**"]
+    for index, link in enumerate(links, start=1):
+        label = link.get("etichetta") or ("Vedi tragitto" if len(links) == 1 else f"Tratto {index}")
+        lines.append(f"- [{label}]({link['url']}): {_markdown_text(link['da'])} → {_markdown_text(link['a'])}")
+    if len(links) > 1:
+        lines.append("Apri i link nell'ordine indicato, proseguendo dal punto in comune.")
+    return "\n".join(lines)
+
+
 def formatta_percorsi(percorso: dict) -> str:
     """Mostra le tappe e i link prodotti dal calcolo, senza riscrittura dell'AI."""
     tratti = percorso["tratti"]
@@ -185,15 +204,7 @@ def formatta_percorsi(percorso: dict) -> str:
         durata = tratto.get("formatted_duration")
         lines.append(f"- Distanza: {_markdown_text(distanza) if distanza else 'non disponibile'}")
         lines.append(f"- Tempo: {_markdown_text(durata) if durata else 'non disponibile'}")
-    if not percorso["link_maps"]:
-        raise ValueError("Il percorso non contiene link.")
-    lines.extend(["", "**Link Google Maps:**"])
-    links = percorso["link_maps"]
-    for index, link in enumerate(links, start=1):
-        label = link.get("etichetta") or ("Vedi tragitto" if len(links) == 1 else f"Tratto {index}")
-        lines.append(f"- [{label}]({link['url']}): {_markdown_text(link['da'])} → {_markdown_text(link['a'])}")
-    if len(links) > 1:
-        lines.append("Apri i link nell'ordine indicato, proseguendo dal punto in comune.")
+    lines.extend(["", formatta_link_maps(percorso["link_maps"])])
     lines.extend(["", _markdown_text(percorso["nota"])])
     return "\n".join(lines)
 

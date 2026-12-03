@@ -23,6 +23,17 @@ LangChain e OpenAI.
   distinti per andata e ritorno; percorsi più lunghi possono richiedere più
   link. Verificare le tappe in Maps: tempi e distanze non verificano la
   fattibilità della giornata.
+  In modalità privata, un percorso chiuso con una sola tappa intermedia usa
+  automaticamente quella tappa come punto di ritorno. Per un nuovo percorso
+  chiuso con più tappe, l'app chiede di confermare il punto di ritorno e
+  propone due opzioni; si può anche indicare un'altra tappa. Dopo la conferma
+  aggiorna i link senza ricalcolare distanze e tempi, se il mezzo è disponibile;
+  altrimenti lo chiede. I ritorni già salvati sono mantenuti.
+- In una chat privata senza tappe salvate, un unico percorso calcolato viene
+  salvato nella chat per poterlo modificare, salvo richiesta di non salvarlo.
+  Se sono mostrate più alternative,
+  scegliere quale mantenere; le tappe già salvate non vengono sostituite dal
+  solo calcolo di un altro percorso.
 - Conservare per ogni chat un elenco di tappe aggiornabile con richieste in
   chat. Il punto di ritorno noto viene conservato insieme alle tappe; nelle chat
   precedenti potrebbe essere necessario indicarlo nuovamente. Se il mezzo è noto,
@@ -125,6 +136,9 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
      ricalcolo automatico. L'AI può interpretare male la richiesta o non
      applicare una modifica: verificare sempre tappe e risultato. Date e
      budget non sono protetti da questa funzione; non effettua prenotazioni.
+     L'inserimento geografico usa distanze in linea d'aria, non deviazioni
+     stradali; nomi simili possono richiedere chiarimenti. Testare anche tappe
+     vicine ma distinte, più aggiunte e località non trovate.
    - [ ] Chiarire da dove provengono le informazioni e quanti esempi usa
      l'assistente; verificare pertinenza, permessi e dati condivisi.
    - [ ] Distinguere esempi, dati dell'archivio e risultati esterni; rendere

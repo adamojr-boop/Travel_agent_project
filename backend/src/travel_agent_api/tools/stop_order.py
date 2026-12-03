@@ -92,19 +92,24 @@ class AddStopInput(BaseModel):
 DEVIAZIONE_ALTA_KM = 100
 
 
-GENERICHE = {"parco", "parchi", "nazionale", "regionale", "naturale", "riserva", "di", "del", "della", "delle", "dei", "dello", "e", "il", "la", "le", "lo", "dell", "d"}
+QUALIFICHE_PARCO = {"nazionale", "regionale", "naturale"}
 
 
-def _parole(nome: str) -> set[str]:
-    return {word for word in re.findall(r"\w+", nome.casefold()) if word not in GENERICHE}
+def _parole(nome: str) -> list[str]:
+    words = re.findall(r"\w+", nome.casefold())
+    if "parco" in words:
+        return [word for word in words if word not in QUALIFICHE_PARCO]
+    return words
 
 
-def _gia_presente(luogo: str, stops: list[str]) -> str | None:
+def _gia_presente(luogo: str, stops: list[str]) -> tuple[str, bool] | None:
     words = _parole(luogo)
     for stop in stops:
-        other = _parole(stop)
-        if stop.casefold() == luogo.casefold() or (words and other and (words <= other or other <= words)):
-            return stop
+        if stop.casefold() == luogo.casefold():
+            return stop, True
+    for stop in stops:
+        if words and words == _parole(stop):
+            return stop, False
     return None
 
 
@@ -113,9 +118,17 @@ def inserisci_tappa(stops: list[str], return_index: int | None, luogo: str, trat
     closed = len(stops) > 2 and stops[0].casefold() == stops[-1].casefold()
     existing = _gia_presente(luogo, stops[:-1] if closed else stops)
     if existing:
-        return {"errore": f"La tappa e' gia' presente come \"{existing}\": non e' stata aggiunta."}
+        name, exact = existing
+        if exact:
+            return {"errore": f"La tappa e' gia' presente come \"{name}\": non e' stata aggiunta."}
+        return {
+            "errore": f"La tappa potrebbe gia' essere presente come \"{name}\": non e' stata aggiunta. "
+            "Se e' un luogo diverso, specifica nome e localita'."
+        }
+    if len(stops) >= 50:
+        return {"errore": "Il percorso ha gia' il massimo di 50 tappe: nessuna tappa aggiunta."}
     if tratto == "ritorno" and return_index is None:
-        return {"errore": "Il viaggio non ha un ritorno: chiedi all'utente da quale tappa inizia."}
+        return {"errore": "Non e' ancora stato indicato da quale tappa inizia il ritorno."}
     last = len(stops) - 1
     if return_index is None:
         positions = range(1, last + 1 if closed else last + 2)
@@ -126,21 +139,27 @@ def inserisci_tappa(stops: list[str], return_index: int | None, luogo: str, trat
     positions = list(positions)
     new_point = coordinate(luogo)
     points = [coordinate(stop) for stop in stops] if new_point else []
-    position, extra, note = positions[-1], None, "Tappa non localizzabile: inserita alla fine del tratto, verifica l'ordine."
+    position, extra, note = positions[-1], None, (
+        "Non e' stato possibile localizzare tutte le tappe: nuova tappa inserita alla fine "
+        "del tratto senza verifica geografica. Controlla l'ordine."
+    )
     if new_point and all(points):
-        pool = list(zip(stops, points))[:-1] if closed else list(zip(stops, points))
-        close = next((stop for stop, point in pool if _km(point, new_point) < 1), None)
-        if close:
-            return {"errore": f"La tappa coincide con \"{close}\", gia' presente: non e' stata aggiunta."}
         def cost(i: int) -> float:
             if i > last:
                 return _km(points[last], new_point)
             return _km(points[i - 1], new_point) + _km(new_point, points[i]) - _km(points[i - 1], points[i])
         position = min(positions, key=cost)
-        extra = round(cost(position))
-        note = f"Tappa inserita in ordine geografico (deviazione di circa {extra} km in linea d'aria)."
-        if extra > DEVIAZIONE_ALTA_KM:
-            note += " La deviazione e' notevole: segnalalo all'utente."
+        note = "Ordine indicativo basato sulle distanze in linea d'aria, non sul percorso stradale."
+        if position <= last:
+            extra = round(cost(position))
+            note += (
+                f" Differenza geometrica stimata: circa {extra} km; "
+                "non rappresenta la deviazione reale su strada. Verifica distanze e tempi del percorso."
+            )
+            if extra > DEVIAZIONE_ALTA_KM:
+                note += " La differenza geometrica e' notevole."
+        else:
+            note += " La tappa prolunga il percorso: verifica distanze e tempi."
     new_stops = [*stops[:position], luogo, *stops[position:]]
     new_return = return_index + 1 if return_index is not None and position <= return_index else return_index
     return {"tappe": new_stops, "indice_ritorno": new_return, "deviazione_km": extra, "nota": note}
@@ -149,14 +168,14 @@ def inserisci_tappa(stops: list[str], return_index: int | None, luogo: str, trat
 def crea_aggiungi_tappa(get_saved_stops):
     @tool("aggiungi_tappa", args_schema=AddStopInput)
     def aggiungi_tappa(luogo: str, tratto: str, mezzo: str | None = None) -> dict:
-        """Aggiunge UNA tappa alle tappe salvate, nell'andata o nel ritorno, nel punto geografico giusto.
+        """Aggiunge UNA tappa alle tappe salvate, nell'andata o nel ritorno.
 
-        Usalo quando l'utente chiede di aggiungere una tappa a un percorso gia' salvato,
-        senza riscrivere l'elenco. Segnala all'utente la deviazione indicata nella nota.
+        Sceglie una posizione indicativa usando distanze in linea d'aria, non su strada.
+        Usalo quando l'utente chiede di aggiungere una tappa a un percorso gia' salvato.
         """
         stops, return_index = get_saved_stops()
         if len(stops) < 2:
-            return {"errore": "Non ci sono tappe salvate: usa aggiorna_tappe."}
+            return {"errore": "Non trovo un percorso salvato da modificare. Indica le tappe del viaggio e il mezzo."}
         result = inserisci_tappa(stops, return_index, luogo, tratto)
         return {**result, "mezzo": mezzo} if "tappe" in result else result
 

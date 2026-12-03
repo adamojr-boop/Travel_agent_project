@@ -4,6 +4,7 @@ from langchain_core.tools import tool
 from serpapi import GoogleSearch
 from pydantic import BaseModel, Field
 from typing import Optional
+from travel_agent_api.services.usage import serp_result
 
 load_dotenv()
 
@@ -47,7 +48,7 @@ def flights_finder(params: FlightsInput):
             "children": params.children
     }
     search = GoogleSearch(search_params)
-    results = search.get_dict()
+    results = serp_result(search)
     if "error" in results:
         raise RuntimeError("Ricerca voli non riuscita.")
     return results

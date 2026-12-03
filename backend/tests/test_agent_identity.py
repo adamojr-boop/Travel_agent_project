@@ -31,6 +31,9 @@ class AgentIdentityTests(unittest.TestCase):
         self.environment = patch.dict(os.environ, {"INTERNAL_API_TOKEN": "test-token"})
         self.environment.start()
         self.addCleanup(self.environment.stop)
+        metrics = patch("travel_agent_api.routes.chat_router.persist_usage")
+        metrics.start()
+        self.addCleanup(metrics.stop)
 
     def test_identity_validation_and_chat_endpoint_reject_invalid_requests(self):
         identity = signed(1, int(time.time()) + 60)

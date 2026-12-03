@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field, field_validator
 from serpapi import GoogleSearch
+from travel_agent_api.services.usage import serp_result
 
 
 class PlacesInput(BaseModel):
@@ -61,7 +62,7 @@ def cerca_luoghi(query: str) -> dict:
         "q": query,
     })
     search.timeout = 20
-    response = search.get_dict()
+    response = serp_result(search)
     if response.get("error") == "Google hasn't returned any results for this query.":
         return {"fonte": "Google Maps tramite SerpApi", "risultati": []}
     if "error" in response:

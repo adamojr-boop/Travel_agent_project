@@ -10,6 +10,7 @@ from langchain_core.tools import StructuredTool
 from openai import OpenAIError
 from requests.exceptions import RequestException
 from travel_agent_api.agent_identity import identity_context
+from travel_agent_api.services.usage import current_usage
 
 # Tools
 from travel_agent_api.tools.flights_finder import flights_finder
@@ -183,7 +184,7 @@ class Agent:
         self.current_datetime = datetime.now()
         self.mode = mode
         self.review_in_progress = review_in_progress
-        self.model = ChatOpenAI(model_name="gpt-4o", streaming=True)
+        self.model = ChatOpenAI(model_name="gpt-4o", streaming=True, stream_usage=True)
         self.tools = [
             chain_historical_expert,
             flights_finder,
@@ -340,8 +341,10 @@ class Agent:
                 r"riordin\w*|spost\w*|invert\w*)\b", addition_request, re.IGNORECASE,
             )
         )
+        usage = current_usage()
+        config = {"callbacks": [usage]} if usage else None
         for chunk, meta in self.agent_executor.stream(
-            {"messages": conversation_history}, stream_mode="messages"
+            {"messages": conversation_history}, config=config, stream_mode="messages"
         ):
             if isinstance(chunk, ToolMessage) and chunk.name != "calcola_percorso":
                 other_tool_used = True
@@ -501,7 +504,7 @@ class Agent:
                         "altrimenti chiedi chiarimenti, senza inventarli."
                     ),
                 }]
-                response = self.model.bind_tools([calcola_percorso]).invoke(retry_history)
+                response = self.model.bind_tools([calcola_percorso]).invoke(retry_history, config=config)
                 calls = response.tool_calls
                 if len(calls) == 1 and calls[0]["name"] == "calcola_percorso":
                     args = RouteInput.model_validate(calls[0]["args"])
@@ -637,7 +640,8 @@ class Agent:
             ),
         }
         try:
-            response = self.model.invoke(history + [instructions])
+            usage = current_usage()
+            response = self.model.invoke(history + [instructions], config={"callbacks": [usage]} if usage else None)
             program = response.content
             if not isinstance(program, str) or not program.strip() or re.search(UNVERIFIED_ROUTE_URL, program, re.IGNORECASE):
                 raise ValueError("Programma non valido.")

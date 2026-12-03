@@ -7,6 +7,7 @@ from typing import Literal
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field, field_validator
 from serpapi import GoogleSearch
+from travel_agent_api.services.usage import serp_result
 
 
 class StopOrderInput(BaseModel):
@@ -35,7 +36,7 @@ def _coordinate(luogo: str) -> tuple[float, float] | None:
             "q": luogo,
         })
         search.timeout = 20
-        response = search.get_dict()
+        response = serp_result(search)
     except Exception:
         return None
     places = response.get("local_results") or ([response["place_results"]] if response.get("place_results") else [])

@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from typing import Optional
 from enum import IntEnum
+from travel_agent_api.services.usage import serp_result
 
 load_dotenv()
 
@@ -54,7 +55,7 @@ def hotels_finder(params: HotelsInput):
         "num": 5
     }
     search = GoogleSearch(search_params)
-    response = search.get_dict()
+    response = serp_result(search)
     if "error" in response:
         raise RuntimeError("Ricerca hotel non riuscita.")
     results = response.get("properties", [])

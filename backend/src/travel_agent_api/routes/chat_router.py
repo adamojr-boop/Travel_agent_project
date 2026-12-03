@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 from travel_agent_api.services.agent_service import Agent  
 from travel_agent_api.agent_identity import verify_identity
 from travel_agent_api.tools.itinerari_tool import SalvaBozzaInput
+from travel_agent_api.services.usage import Usage, persist_usage, usage_scope
 
 # Creazione di un nuovo router FastAPI
 router = APIRouter()
@@ -47,18 +48,32 @@ class ChatComplentionRequest(BaseModel):
 def chat_completion_stream(request: ChatComplentionRequest, identity: str = Depends(verify_identity)):
     """Restituisce eventi JSON delimitati da newline durante la generazione."""
     def generate():
+        usage = Usage()
+        status = "interrupted"
         try:
-            for event in Agent(identity, request.mode, request.review_in_progress).stream(
+            events = iter(Agent(identity, request.mode, request.review_in_progress).stream(
                 messages=request.messages, confirmed_stops=request.confirmed_stops,
                 return_stop_index=request.return_stop_index,
                 professional_proposal=request.professional_proposal.model_dump(exclude_none=True)
                 if request.professional_proposal else None,
-            ):
+            ))
+            while True:
+                try:
+                    with usage_scope(usage):
+                        event = next(events)
+                except StopIteration:
+                    break
                 yield json.dumps(event, ensure_ascii=False) + "\n"
+            status = "completed"
+            persist_usage(identity, usage, status)
             yield json.dumps({"type": "done"}) + "\n"
         except Exception as exc:
+            status = "failed"
             logger.error("Generazione della risposta in streaming non riuscita (%s).", type(exc).__name__)
             yield json.dumps({"type": "error"}) + "\n"
+        finally:
+            if status != "completed":
+                persist_usage(identity, usage, status)
 
     return StreamingResponse(
         generate(),
@@ -72,15 +87,18 @@ def chat_completion(request: ChatComplentionRequest, identity: str = Depends(ver
     Endpoint per la gestione delle richieste di chat.
     Processa i messaggi ricevuti e restituisce la conversazione aggiornata.
     """
+    usage = Usage()
+    status = "failed"
     try:
         # Creazione di una nuova istanza dell'agente
         agent = Agent(identity, request.mode, request.review_in_progress)
         
         # Elaborazione dei messaggi con l'agente
-        response = agent.run(
-            messages=request.messages, confirmed_stops=request.confirmed_stops,
-            return_stop_index=request.return_stop_index,
-        )
+        with usage_scope(usage):
+            response = agent.run(
+                messages=request.messages, confirmed_stops=request.confirmed_stops,
+                return_stop_index=request.return_stop_index,
+            )
         
         # Partiamo dalla lista di messaggi ricevuti dalla richiesta
         updated_messages = list(request.messages)
@@ -108,8 +126,11 @@ def chat_completion(request: ChatComplentionRequest, identity: str = Depends(ver
             "content": ai_content
         })
 
+        status = "completed"
         return updated_messages
 
     except Exception as exc:
         logger.error("Generazione della risposta non riuscita (%s).", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Generazione della risposta non riuscita.") from None
+    finally:
+        persist_usage(identity, usage, status)

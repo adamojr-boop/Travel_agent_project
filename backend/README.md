@@ -10,7 +10,8 @@ L'agente usa il modello `gpt-4o` e può:
 
 - rispondere in chat;
 - consultare fornitori e itinerari dell'utente attraverso l'API interna Laravel;
-- proporre itinerari e salvarli come bozze dopo conferma dell'utente;
+- preparare proposte professionali da rivedere e salvare come bozze
+  nell'interfaccia dopo conferma dell'utente;
 - consultare tre esempi strutturali condivisi di viaggi e matrimoni;
 - utilizzare strumenti per ricerche di voli, hotel, luoghi e percorsi tramite
   SerpApi e per informazioni storiche e pianificazione.

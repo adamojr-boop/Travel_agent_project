@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field, field_validator, model_validator
 from serpapi import GoogleSearch
+from travel_agent_api.services.usage import serp_result
 
 
 class Tappa(BaseModel):
@@ -220,7 +221,7 @@ def _risolvi_data_id(luogo: str) -> Optional[str]:
             "q": luogo,
         })
         search.timeout = 20
-        response = search.get_dict()
+        response = serp_result(search)
     except Exception:
         return None
     places = response.get("local_results") or ([response["place_results"]] if response.get("place_results") else [])
@@ -254,7 +255,7 @@ def calcola_percorso(tappe: list[Tappa], mezzo: str, indice_ritorno: Optional[in
         params["end_data_id" if arrivo_id else "end_addr"] = arrivo_id or arrivo.luogo
         search = GoogleSearch(params)
         search.timeout = 20
-        return search.get_dict()
+        return serp_result(search)
 
     def senza_risultati(response):
         return (

@@ -1,9 +1,42 @@
 # Planner Helper
 
-Planner Helper è un'applicazione per organizzare viaggi: unisce
-una chat con assistente AI a un gestionale di itinerari e fornitori.
-L'interfaccia è realizzata con Laravel e Livewire; l'agente usa FastAPI,
-LangChain e OpenAI.
+Planner Helper è un'applicazione in sviluppo per organizzare viaggi e
+itinerari. Unisce una chat con assistente AI a un gestionale per itinerari
+e fornitori: aiuta a raccogliere idee, costruire percorsi e preparare
+proposte da controllare prima di condividerle.
+
+**Stato:** progetto in sviluppo, non ancora pronto per un rilascio pubblico.
+L'AI può commettere errori e l'app non effettua prenotazioni: luoghi, prezzi,
+disponibilità, orari e servizi vanno sempre verificati.
+
+## A chi è rivolta
+
+- **Viaggiatori e persone che organizzano gite:** per esplorare idee, gestire
+  tappe e ottenere percorsi e link Google Maps nella chat privata.
+- **Professionisti che preparano viaggi o eventi:** per consultare il proprio
+  archivio di itinerari e fornitori, rivedere proposte e creare bozze esportabili
+  in PDF.
+
+## Come funziona
+
+1. **Accedi e apri una chat.** La registrazione richiede un codice d'invito;
+   le conversazioni sono conservate nell'account.
+2. **Scegli una modalità.** In **Privato** puoi chiedere un percorso e
+   modificarne le tappe in chat. Per esempio: «Calcola Roma → Vieste → Roma
+   in auto». Per alcuni percorsi l'app chiede dove inizia il ritorno prima
+   di separare i link.
+3. **Prepara una proposta professionale.** In **Professionale** descrivi il
+   viaggio; l'assistente può consultare il tuo archivio e preparare una
+   proposta. Apri **Rivedi e conferma l'itinerario**, controlla e modifica i
+   dati, poi scegli se salvare la bozza. Da Itinerari puoi scaricarne il PDF.
+4. **Verifica sempre i risultati.** Le ricerche e i calcoli possono usare
+   OpenAI e SerpApi e consumare crediti. I dati restituiti non garantiscono
+   disponibilità, prezzi attuali, prenotazioni o fattibilità del programma.
+
+L'interfaccia usa Laravel e Livewire; il backend FastAPI usa LangChain e
+OpenAI. SerpApi fornisce risultati di ricerca Google per luoghi, voli, hotel
+e percorsi. La cronologia e i dati necessari alla risposta
+possono essere inviati ai servizi esterni.
 
 ## Cosa permette di fare
 
@@ -117,8 +150,11 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
    - [ ] Verificare input, limiti di messaggi e richieste, protezioni dagli abusi
      e conferma prima del salvataggio delle bozze.
 3. **Costi e cronologia**
-   - [ ] Misurare e controllare consumi e costi dei servizi AI, anche per
-     utente, definendo limiti adeguati ai test.
+   - [x] Predisporre la misurazione dei consumi per richiesta e utente e
+     verificarla con servizi simulati e MySQL isolato.
+   - [ ] Verificare la misurazione in chat, confrontarla con i dati dei
+     fornitori e definire limiti adeguati ai test.
+   - [ ] Configurare lo scheduler per la pulizia delle metriche oltre 30 giorni.
    - [ ] Gestire la crescita della cronologia e del contesto inviato al modello,
      verificando impatto su qualità delle risposte, tempi e costi.
    - [ ] Ripetere i test dei riassunti con conversazioni lunghe e dati fittizi,
@@ -171,8 +207,8 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
 
 Servono PHP 8.3 o superiore, Composer, Node.js 20.19+ (serie 20) o 22.12+
 con npm, Python 3.10 o superiore, Poetry e un database raggiungibile. Sono
-necessarie una chiave OpenAI e, per la ricerca di voli e hotel, una chiave
-SerpApi. L'uso di questi servizi può comportare costi.
+necessarie una chiave OpenAI e, per ricerche e percorsi, una chiave SerpApi.
+L'uso di questi servizi può comportare costi.
 
 I comandi seguenti sono per PowerShell, eseguiti nelle rispettive cartelle.
 Se esiste già un file `.env`, modificarlo senza sovrascriverlo.
@@ -241,6 +277,37 @@ Eseguirli **solo prima della prima registrazione**, dopo aver controllato i
 dati: la prima registrazione assegna all'utente i dati preesistenti non
 assegnati e successivamente i seeder vengono bloccati per proteggerli.
 Senza seeder si parte con un archivio inizialmente vuoto.
+
+### Misurazione dei consumi
+
+La migrazione `create_chat_usage_table` predispone conteggi tecnici per singola
+richiesta e utente: chiamate OpenAI e SerpApi, errori, token input/output e
+token input da cache quando disponibili. Non salva messaggi, prompt, luoghi
+o risultati. L'ID utente è comunque un dato personale; gestire accessi,
+informativa e backup di conseguenza. Le rilevazioni sono eliminate anche
+quando viene eliminato l'account.
+
+Dopo aver applicato la migrazione in sicurezza, da `frontend` un amministratore
+con accesso al terminale può consultare gli ultimi 30 giorni:
+
+```powershell
+php artisan usage:report
+php artisan usage:report --user=1 --details
+```
+
+Il report mostra le chiamate osservate, non una fattura: retry interni,
+cache e regole dei fornitori possono produrre conteggi diversi. I token mancanti
+segnalano chiamate senza dati completi; errori, interruzioni o indisponibilità
+del salvataggio possono rendere le statistiche incomplete. Il modello attuale
+è `gpt-4o`; i dati non calcolano costi in valuta. Un errore di salvataggio è
+registrato nel log backend, senza interrompere la risposta della chat.
+
+La pulizia oltre 30 giorni è programmata giornalmente e viene eseguita anche
+alla registrazione di nuove rilevazioni. Per garantirla quando l'app è inattiva
+occorre configurare ed eseguire il scheduler Laravel; altrimenti i dati possono
+rimanere più a lungo. È possibile eseguire `php artisan usage:prune` manualmente.
+La pulizia non modifica backup o log preesistenti. Il rollback della nuova
+migrazione elimina tutte le rilevazioni.
 
 ## Avvio in sviluppo
 

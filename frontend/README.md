@@ -1,6 +1,6 @@
 # Planner Helper — Frontend
 
-Applicazione web Laravel 11 e Livewire 3: gestisce accesso, chat, itinerari,
+Applicazione web Laravel 13 e Livewire 4: gestisce accesso, chat, itinerari,
 fornitori e PDF. Per installazione completa e configurazione condivisa vedi il
 [README generale](../README.md).
 

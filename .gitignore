@@ -31,3 +31,10 @@ frontend/.phpunit.result.cache
 __pycache__/
 *.pyc
 frontend/bootstrap/cache/*.php
+
+# --- Test E2E Playwright (cartella e2e/) ---
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
+e2e/blob-report/
+e2e/playwright/.cache/

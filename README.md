@@ -20,6 +20,7 @@ disponibilità, orari e servizi vanno sempre verificati.
 - [Installazione locale](#installazione-locale)
   - [Misurazione dei consumi](#misurazione-dei-consumi)
 - [Avvio in sviluppo](#avvio-in-sviluppo)
+- [Test E2E (Playwright)](#test-e2e-playwright)
 - [Uso responsabile e sicurezza](#uso-responsabile-e-sicurezza)
 
 ## A chi è rivolta
@@ -142,6 +143,9 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
   con conferma e test anche su MySQL isolato.
 - [x] Individuare i principali dati inviati a OpenAI e SerpApi e controllare
   le impostazioni e le condizioni di conservazione disponibili.
+- [x] Implementare una suite E2E automatizzata con Playwright (12 test) per
+  verificare autenticazione, sicurezza API interna, navigazione e isolamento
+  tra account separati.
 
 ### Da fare
 
@@ -224,6 +228,7 @@ L'app è in sviluppo: non è ancora pronta per un rilascio pubblico.
 |---|---|
 | [frontend](./frontend/README.md) | Applicazione Laravel/Livewire, database e PDF |
 | [backend](./backend/README.md) | API FastAPI, agente e strumenti |
+| [e2e](./e2e/package.json) | Suite di test end-to-end con Playwright e TypeScript |
 | [docs](./docs/README.md) | Note sulla documentazione e sugli esempi locali |
 
 ## Installazione locale
@@ -357,6 +362,36 @@ nuove registrazioni, rimuovere il codice dalla configurazione; cambiarlo
 invalida invece il codice precedente.
 Dopo modifiche alla configurazione riavviare i servizi e, se necessario,
 eseguire `php artisan config:clear` da `frontend`.
+
+## Test E2E (Playwright)
+
+La cartella `e2e` contiene 12 test automatici end-to-end scritti in TypeScript
+con Playwright. Verificano raggiungibilità e protezione dell'API interna,
+validazioni di registrazione e login, isolamento tra account diversi,
+gestione dell'avviso privacy, limite di 4.000 caratteri, cambio modalità
+Privato/Professionale e navigazione tra Chat, Itinerari e Fornitori.
+
+Prima di eseguire i test, assicurarsi che i servizi locali siano avviati
+tramite `./start-dev.sh` e che `REGISTRATION_INVITE_CODE` sia configurato
+in `frontend\.env`.
+
+Da `e2e`:
+
+```bash
+npm install
+npx playwright install chromium
+npm test
+```
+
+Comandi aggiuntivi disponibili in `e2e/package.json`:
+
+- `npm run test:ui` — apre l'interfaccia interattiva di Playwright
+- `npm run test:report` — mostra l'ultimo report HTML dei test
+- `npm run test:clean` — rimuove `.auth-user.json`, `test-results` e `playwright-report`
+
+Per evitare di superare il rate limit di registrazione (`throttle:5,1`),
+l'helper di autenticazione riutilizza un utente di test locale salvato in
+`e2e/.auth-user.json` (ignorato da Git).
 
 ## Uso responsabile e sicurezza
 

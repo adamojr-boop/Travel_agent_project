@@ -5,13 +5,32 @@ const inviteCode = process.env.REGISTRATION_INVITE_CODE || '';
 
 test.describe('Registrazione, Avviso Privacy e Limite 4.000 Caratteri', () => {
   test('rifiuta la registrazione con codice invito errato', async ({ page }) => {
-    await page.goto('/register');
+    const username = `qa_invalid_${Date.now()}`;
 
-    await page.fill('#name', `qa_invalid_${Date.now()}`);
-    await page.fill('#password', 'PasswordSicura123!');
-    await page.fill('#password_confirmation', 'PasswordSicura123!');
-    await page.fill('#invite_code', 'CODICE_SICURAMENTE_ERRATO_999');
-    await page.click('button[type="submit"]');
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await page.goto('/register');
+
+      await page.fill('#name', username);
+      await page.fill('#password', 'PasswordSicura123!');
+      await page.fill('#password_confirmation', 'PasswordSicura123!');
+      await page.fill('#invite_code', 'CODICE_SICURAMENTE_ERRATO_999');
+
+      const [res] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes('/register') && r.request().method() === 'POST',
+          { timeout: 20000 }
+        ),
+        page.click('button[type="submit"]'),
+      ]);
+
+      if (res.status() === 429 && attempt === 1) {
+        test.setTimeout(90000);
+        await page.waitForTimeout(65000);
+        continue;
+      }
+
+      break;
+    }
 
     await expect(page).toHaveURL(/\/register/);
     await expect(page.locator('[role="alert"]')).toBeVisible();
